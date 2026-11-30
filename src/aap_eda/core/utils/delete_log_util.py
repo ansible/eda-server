@@ -37,8 +37,12 @@ class LogPurgeError(Exception):
     """A purge failure that includes the number of committed deletions."""
 
     def __init__(self, message: str, deleted_count: int):
+        self.message = message
         self.deleted_count = deleted_count
-        super().__init__(message)
+        super().__init__(self.message, self.deleted_count)
+
+    def __str__(self):
+        return self.message
 
 
 @dataclass(frozen=True)
