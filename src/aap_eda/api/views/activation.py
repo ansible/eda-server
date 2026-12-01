@@ -31,6 +31,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 
 from aap_eda.api import exceptions as api_exc, filters, serializers
+from aap_eda.api.pagination import LogPagination
 from aap_eda.api.permissions import IsSystemAdmin
 from aap_eda.api.serializers.activation import is_activation_valid
 from aap_eda.core import models
@@ -817,7 +818,10 @@ class ActivationInstanceViewSet(viewsets.ReadOnlyModelViewSet):
         return super().filter_queryset(queryset)
 
     @extend_schema(
-        description="List Activation instance logs",
+        description=(
+            "List Activation instance logs. The maximum page_size is "
+            f"{LogPagination.max_page_size}."
+        ),
         request=None,
         responses={
             status.HTTP_200_OK: serializers.ActivationInstanceLogSerializer(
@@ -846,6 +850,7 @@ class ActivationInstanceViewSet(viewsets.ReadOnlyModelViewSet):
             "log_timestamp", "id"
         ),
         filterset_class=filters.ActivationInstanceLogFilter,
+        pagination_class=LogPagination,
         rbac_action=Action.READ,
         url_path="(?P<id>[^/.]+)/logs",
     )
