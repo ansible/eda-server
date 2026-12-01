@@ -18,6 +18,7 @@ from typing import Optional, Union
 
 from django.conf import settings
 from django.db import IntegrityError
+from django.db.models import Q
 
 from aap_eda.core import models
 from aap_eda.core.utils.rulebook_process_logs import (
@@ -105,11 +106,12 @@ class DBLogger(LogHandler):
 
     def set_log_read_at(self, dt: datetime) -> None:
         try:
-            activation_instance = models.RulebookProcess.objects.get(
-                pk=self.activation_instance_id
-            )
-            activation_instance.log_read_at = dt
-            activation_instance.save(update_fields=["log_read_at"])
+            # forward-only: a poll that started before a log purge must
+            # not move the cursor back below the purge's resume second
+            models.RulebookProcess.objects.filter(
+                Q(log_read_at__isnull=True) | Q(log_read_at__lt=dt),
+                pk=self.activation_instance_id,
+            ).update(log_read_at=dt)
         except IntegrityError as e:
             raise ContainerUpdateLogsError(str(e))
 

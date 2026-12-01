@@ -175,13 +175,16 @@ def _write_audit_marker(
     tracking_id: str | None,
     deleted_count: int,
     options: _PurgeOptions,
+    purge_time: datetime,
+    resume_second: int,
 ) -> int:
     """Create audit marker log record for a purge operation."""
-    purge_time = datetime.now(timezone.utc)
     if options.cutoff_timestamp is not None:
         marker_timestamp = ceil(options.cutoff_timestamp) - 1
     else:
         marker_timestamp = ceil(purge_time.timestamp())
+    # log collection re-reads and dedups from resume_second on; stay below
+    marker_timestamp = min(marker_timestamp, resume_second - 1)
     marker_text = _marker_text(
         options.cutoff,
         purge_time,
@@ -199,9 +202,29 @@ def _write_audit_marker(
     return marker.id
 
 
+def _advance_log_read_at(process_id: int, boundary: float) -> int | None:
+    """Move log_read_at past purged lines; return its resume second.
+
+    Engines re-read container logs from the whole second of log_read_at,
+    so purged lines from that second would otherwise be stored again.
+    Returns None when nothing has been collected yet.
+    """
+    boundary_second = int(boundary)
+    read_at = datetime.fromtimestamp(boundary_second, timezone.utc)
+    # never moves log_read_at backwards, nor sets it when still unset
+    if models.RulebookProcess.objects.filter(
+        pk=process_id, log_read_at__lt=read_at
+    ).update(log_read_at=read_at):
+        return boundary_second
+    log_read_at = models.RulebookProcess.objects.values_list(
+        "log_read_at", flat=True
+    ).get(pk=process_id)
+    return None if log_read_at is None else int(log_read_at.timestamp())
+
+
 def _purge_process_logs(process: tuple, options: _PurgeOptions) -> int:
     """Delete logs for one process matching purge criteria."""
-    process_id, activation_id, tracking_id = process
+    process_id, activation_id, tracking_id, started_at = process
     logs = models.RulebookProcessLog.objects.filter(
         activation_instance_id=process_id
     )
@@ -211,15 +234,27 @@ def _purge_process_logs(process: tuple, options: _PurgeOptions) -> int:
         logs = logs.filter(
             activation_instance__activation_id__in=options.selected_ids
         )
+    purge_time = datetime.now(timezone.utc)
+    boundary = options.cutoff_timestamp
+    if boundary is None:
+        boundary = purge_time.timestamp()
     with transaction.atomic():
         deleted_count, _ = logs.delete()
-        if options.audit_trail and deleted_count:
+        if not deleted_count:
+            return 0
+        resume_second = _advance_log_read_at(process_id, boundary)
+        if resume_second is None:
+            # nothing collected yet; container lines start after this
+            resume_second = int(started_at.timestamp())
+        if options.audit_trail:
             _write_audit_marker(
                 process_id,
                 activation_id,
                 tracking_id,
                 deleted_count,
                 options,
+                purge_time,
+                resume_second,
             )
     return deleted_count
 
@@ -270,7 +305,10 @@ def delete_logs_older_than(
                 )
                 .order_by("id")
                 .values_list(
-                    "id", "activation_id", "activation__log_tracking_id"
+                    "id",
+                    "activation_id",
+                    "activation__log_tracking_id",
+                    "started_at",
                 )[:PROCESS_PAGE_SIZE]
             )
             if not process_batch:
