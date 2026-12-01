@@ -69,8 +69,10 @@ class _Podman:
         self.container = mock.Mock()
         self.engine.client.containers.get.return_value = self.container
 
-    def poll(self, instance_id: int, now: float) -> None:
+    def poll(self, instance_id: int, now: float, during=None) -> None:
         def logs(**kwargs):
+            if during:
+                during()
             since = kwargs.get("since", 0)
             return [
                 _raw(text, ts).encode()
@@ -95,8 +97,10 @@ class _K8s:
         pod.status.container_statuses = [mock.Mock()]
         self.engine._get_job_pod = mock.Mock(return_value=pod)
 
-    def poll(self, instance_id: int, now: float) -> None:
+    def poll(self, instance_id: int, now: float, during=None) -> None:
         def read_log(**kwargs):
+            if during:
+                during()
             start = _at(now) - timedelta(
                 seconds=kwargs.get("since_seconds", 10**9)
             )
@@ -245,3 +249,33 @@ def test_poll_racing_purge_does_not_strand_marker(
     )
 
     assert (logs, markers) == (Counter(["L6", "L7"]), 1)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("engine_name", ENGINES)
+@CUTOFFS
+def test_poll_spanning_purge_keeps_cursor_forward(
+    init_kubernetes_data, engine_name, use_cutoff
+):
+    # The poll reads log_read_at (BASE + 1), the purge commits while it
+    # fetches lines, then the poll saves an older cursor (BASE + 1.9) that
+    # puts the marker (BASE + 1) back inside the resume second.
+    instance = init_kubernetes_data.activation_instance
+    engine = ENGINES[engine_name](init_kubernetes_data.activation.id)
+    engine.poll(instance.id, 1.3)
+    purge_at = 2.05
+    cutoff = _at(purge_at) if use_cutoff else None
+
+    def purge():
+        with freeze_time(_at(purge_at)):
+            delete_logs_older_than(cutoff, purge_all_logs=cutoff is None)
+
+    engine.poll(instance.id, 1.95, during=purge)
+    for now in (2.5, 3.0):
+        engine.poll(instance.id, now)
+
+    # Known limit: the in-flight poll writes back pre-cutoff lines it
+    # fetched; which ones depends on how each engine dedups its cursor.
+    written_back = {"podman": ["L4", "L5"], "k8s": ["L2b", "L3", "L4", "L5"]}
+    expected = Counter(written_back[engine_name] + ["L6", "L7"])
+    assert _stored(instance) == (expected, 1)
