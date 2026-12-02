@@ -14,14 +14,21 @@
 """Common Utilities for Engine Tests."""
 
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from unittest import mock
+
+from freezegun import freeze_time
 
 from aap_eda.core import models
 from aap_eda.core.enums import ImagePullPolicy
+from aap_eda.services.activation.db_log_handler import DBLogger
 from aap_eda.services.activation.engine.common import (
     AnsibleRulebookCmdLine,
     ContainerRequest,
     Credential,
 )
+from aap_eda.services.activation.engine.kubernetes import Engine as K8sEngine
+from aap_eda.services.activation.engine.podman import Engine as PodmanEngine
 
 
 @dataclass
@@ -70,3 +77,82 @@ def get_request(
         pull_policy=ImagePullPolicy.ALWAYS.value,
         **kwargs,
     )
+
+
+# Fake container logs for update_logs tests. Each line is a tuple whose
+# first two items are (text, seconds after LOG_BASE).
+LOG_BASE = 1_800_000_000
+
+
+def log_time(offset: float) -> datetime:
+    return datetime.fromtimestamp(LOG_BASE, timezone.utc) + timedelta(
+        seconds=offset
+    )
+
+
+def _visible(lines: list, now: float) -> list[tuple[str, datetime]]:
+    return [(line[0], log_time(line[1])) for line in lines if line[1] <= now]
+
+
+def _raw(text: str, ts: datetime) -> str:
+    return f"{ts.isoformat().replace('+00:00', 'Z')} {text}"
+
+
+class PodmanLogs:
+    def __init__(self, activation_id: int, lines: list):
+        self.lines = lines
+        self.engine = PodmanEngine(
+            _activation_id=str(activation_id), client=mock.Mock()
+        )
+        self.container = mock.Mock()
+        self.engine.client.containers.get.return_value = self.container
+
+    def poll(self, instance_id: int, now: float, during=None) -> None:
+        def logs(**kwargs):
+            if during:
+                during()
+            since = kwargs.get("since", 0)
+            return [
+                _raw(text, ts).encode()
+                for text, ts in _visible(self.lines, now)
+                if int(ts.timestamp()) >= since
+            ]
+
+        self.container.logs.side_effect = logs
+        with freeze_time(log_time(now)):
+            self.engine.update_logs("c", DBLogger(instance_id))
+
+
+class K8sLogs:
+    def __init__(self, activation_id: int, lines: list):
+        self.lines = lines
+        with mock.patch("builtins.open", mock.mock_open(read_data="aap-eda")):
+            self.engine = K8sEngine(
+                activation_id=str(activation_id),
+                resource_prefix="activation",
+                client=mock.Mock(),
+            )
+        pod = mock.Mock()
+        pod.status.container_statuses = [mock.Mock()]
+        self.engine._get_job_pod = mock.Mock(return_value=pod)
+
+    def poll(self, instance_id: int, now: float, during=None) -> None:
+        def read_log(**kwargs):
+            if during:
+                during()
+            start = log_time(now) - timedelta(
+                seconds=kwargs.get("since_seconds", 10**9)
+            )
+            return "\n".join(
+                _raw(text, ts)
+                for text, ts in _visible(self.lines, now)
+                if ts >= start
+            )
+
+        read = self.engine.client.core_api.read_namespaced_pod_log
+        read.side_effect = read_log
+        with freeze_time(log_time(now)):
+            self.engine.update_logs("job", DBLogger(instance_id))
+
+
+LOG_ENGINES = {"podman": PodmanLogs, "k8s": K8sLogs}
