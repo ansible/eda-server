@@ -418,6 +418,37 @@ def validate_operation_schemas(spec_data):
     return True
 
 
+def _stabilize_json(path):
+    """Sort enum arrays for deterministic output.
+
+    drf-spectacular may emit enum values in non-deterministic order
+    due to Python set iteration. This post-processes the generated
+    JSON to sort those arrays without changing the schema semantics.
+    """
+    with open(path) as f:
+        data = json.load(f)
+
+    def _sort_enums(obj):
+        if isinstance(obj, dict):
+            for key, value in obj.items():
+                if key == "enum" and isinstance(value, list):
+                    try:
+                        obj[key] = sorted(value, key=str)
+                    except TypeError:
+                        pass
+                else:
+                    _sort_enums(value)
+        elif isinstance(obj, list):
+            for item in obj:
+                _sort_enums(item)
+
+    _sort_enums(data)
+
+    with open(path, "w") as f:
+        json.dump(data, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+
+
 def generate_openapi_spec(
     output_file="openapi.json", format_type="openapi-json"
 ):
@@ -445,6 +476,8 @@ def generate_openapi_spec(
 
         if result.returncode == 0:
             print(f"✓ Successfully generated {output_file}")
+            if output_file.endswith(".json"):
+                _stabilize_json(output_file)
             return True
         else:
             print(f"✗ Failed to generate spec: {result.stderr}")
@@ -474,6 +507,8 @@ def generate_openapi_spec(
 
             if result.returncode == 0:
                 print(f"✓ Successfully generated {output_file}")
+                if output_file.endswith(".json"):
+                    _stabilize_json(output_file)
                 return True
             else:
                 print(f"✗ Failed to generate spec: {result.stderr}")

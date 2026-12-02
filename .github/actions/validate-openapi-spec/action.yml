@@ -29,19 +29,18 @@ runs:
       shell: bash
       run: openapi-spec-validator openapi.json
 
-    - name: Regenerate openapi.yaml and check for drift
+    - name: Check committed openapi.json for drift
       shell: bash
       run: |
-        poetry run python3 scripts/genschema.py
-        if ! git diff --exit-code openapi.yaml; then
+        if ! git diff --exit-code openapi.json; then
           echo ""
-          echo "::error::Committed openapi.yaml is out of sync with code."
-          echo "::error::Regenerate with 'task genschema' and commit the result."
+          echo "::error::Committed openapi.json is out of sync with code."
+          echo "::error::Regenerate with 'poetry run python3 scripts/check_openapi_compliance.py --generate' and commit the result."
           echo ""
           echo "## Schema Drift Detected" >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
-          echo "The committed \`openapi.yaml\` does not match what the code generates." >> "$GITHUB_STEP_SUMMARY"
-          echo "**To fix:** run \`task genschema\` and commit the updated \`openapi.yaml\`." >> "$GITHUB_STEP_SUMMARY"
+          echo "The committed \`openapi.json\` does not match what the code generates." >> "$GITHUB_STEP_SUMMARY"
+          echo "**To fix:** regenerate with \`poetry run python3 scripts/check_openapi_compliance.py --generate\` and commit the updated \`openapi.json\`." >> "$GITHUB_STEP_SUMMARY"
           exit 1
         fi
         echo "No schema drift detected."
