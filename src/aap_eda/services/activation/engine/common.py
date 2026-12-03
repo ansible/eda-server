@@ -20,7 +20,7 @@ from datetime import datetime
 
 import yaml
 from django.conf import settings
-from pydantic import BaseModel, validator
+from pydantic import BaseModel, field_validator
 
 import aap_eda.services.activation.engine.exceptions as exceptions
 from aap_eda.core.enums import ActivationStatus
@@ -66,7 +66,8 @@ class AnsibleRulebookCmdLine(BaseModel):
     parent_id: str | int  # casted to str
     enable_persistence: bool = False
 
-    @validator("id", "parent_id", pre=True)
+    @field_validator("id", "parent_id", mode="before")
+    @classmethod
     def cast_to_str(cls, v):
         return str(v)
 
@@ -110,6 +111,12 @@ class Credential(BaseModel):
     username: str
     secret: str
     ssl_verify: str
+
+    @field_validator("ssl_verify", mode="before")
+    @classmethod
+    def cast_ssl_verify_to_str(cls, v):
+        """Preserve Pydantic v1 bool-to-string coercion."""
+        return str(v)
 
 
 class ContainerRequest(BaseModel):
@@ -218,7 +225,7 @@ class ContainerableMixin:
         return AnsibleRulebookCmdLine(
             ws_url=self._get_ws_url(),
             log_level=self._get_log_level(),
-            ws_ssl_verify=settings.WEBSOCKET_SSL_VERIFY,
+            ws_ssl_verify=str(settings.WEBSOCKET_SSL_VERIFY),
             ws_access_token=access_token,
             ws_refresh_token=refresh_token,
             ws_token_url=self._get_ws_token_url(),
@@ -261,7 +268,7 @@ class ContainerableMixin:
             return Credential(
                 username=inputs["username"],
                 secret=inputs["password"],
-                ssl_verify=inputs["verify_ssl"],
+                ssl_verify=str(inputs["verify_ssl"]),
             )
         return None
 
