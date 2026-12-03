@@ -1,11 +1,11 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "enabledManagers": ["tekton"],
+  "baseBranchPatterns": ["main", "/^stable-\\d+\\.\\d+$/"],
   "tekton": {
     "enabled": true,
     "automerge": true,
     "schedule": ["* 8,17 * * 5"],
-    "baseBranchPatterns": ["main", "/^stable-\\d+\\.\\d+$/"],
     "postUpgradeTasks": {
       "commands": []
     }
