@@ -1720,12 +1720,14 @@ def test_update_logs_skips_lines_older_than_log_read_at(
             lines="same second",
             flush=False,
             timestamp=False,
+            rulebook_output=True,
             log_timestamp=int(log_at.timestamp()),
         ),
         mock.call(
             lines="new line",
             flush=False,
             timestamp=False,
+            rulebook_output=True,
             log_timestamp=int(newest.timestamp()),
         ),
     ]
