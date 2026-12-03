@@ -136,8 +136,18 @@ def validate_inputs(
     inputs: dict,
     section: str = "fields",
     old_inputs: Optional[dict] = None,
+    skip_fields: Optional[set[str]] = None,
 ) -> dict:
     """Validate user inputs against credential schema.
+
+    Args:
+        credential_type: The credential type being validated
+        schema: The credential schema
+        inputs: User input values to validate
+        section: Section to validate - "fields" or "metadata"
+        old_inputs: Previous input values for comparison (used in updates)
+        skip_fields: Set of field names to skip validation for
+            (e.g., fields populated by external SMS)
 
     Sample output:
     {
@@ -150,6 +160,8 @@ def validate_inputs(
     """
     if old_inputs is None:
         old_inputs = {}
+    if skip_fields is None:
+        skip_fields = set()
 
     errors = {}
     required_fields = set(schema.get("required", []))
@@ -200,9 +212,35 @@ def validate_inputs(
             schema,
             old_inputs,
             aes_salt,
+            skip_fields,
         )
 
     return errors
+
+
+def _validate_field_type_and_value(
+    field, user_input, errors, display_field, required
+):
+    """Validate field type and handle required/empty checks."""
+    if user_input is None:
+        return False
+    if not isinstance(user_input, (str, bool)):
+        msg = (
+            "Input fields must have a boolean or string "
+            f"value. The value provided in the '{field}' "
+            f"field is of type "
+            f"{type(user_input).__name__}."
+        )
+        errors[display_field] = [msg]
+        return True
+    if (
+        required
+        and isinstance(user_input, str)
+        and len(user_input.strip()) == 0
+    ):
+        errors[display_field] = ["Cannot be blank"]
+        return True
+    return False
 
 
 def _validate_field(
@@ -214,13 +252,35 @@ def _validate_field(
     schema,
     old_inputs,
     aes_salt,
+    skip_fields=None,
 ):
-    """Validate a single field against the schema."""
+    """Validate a single field against the schema.
+
+    Args:
+        skip_fields: Set of field names to skip validation for
+            (e.g., fields populated by external SMS)
+    """
+    if skip_fields is None:
+        skip_fields = set()
+
     field = data["id"]
     required = field in required_fields
     default = data.get("default")
     user_input = inputs.get(field)
     display_field = f"inputs.{field}"
+
+    if field in skip_fields:
+        # Even for skipped fields, still apply AES salt generation
+        _apply_aes_fields(
+            data,
+            field,
+            inputs,
+            errors,
+            display_field,
+            old_inputs,
+            aes_salt,
+        )
+        return
 
     if user_input is None:
         if default:
@@ -228,17 +288,11 @@ def _validate_field(
         if required and not default:
             errors[display_field] = ["Cannot be blank"]
             return
-    elif not isinstance(user_input, (str, bool)):
-        msg = (
-            "Input fields must have a boolean or string "
-            f"value. The value provided in the '{field}' "
-            f"field is of type "
-            f"{type(user_input).__name__}."
-        )
-        errors[display_field] = [msg]
         return
-    elif required and len(user_input.strip()) == 0:
-        errors[display_field] = ["Cannot be blank"]
+
+    if _validate_field_type_and_value(
+        field, user_input, errors, display_field, required
+    ):
         return
 
     _validate_field_format(

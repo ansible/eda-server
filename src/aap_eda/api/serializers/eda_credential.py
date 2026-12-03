@@ -26,6 +26,7 @@ from aap_eda.api.serializers.mixins import OrganizationIdFieldMixin
 from aap_eda.api.serializers.organization import OrganizationRefSerializer
 from aap_eda.api.serializers.user import BasicUserSerializer
 from aap_eda.core import enums, models, validators
+from aap_eda.core.utils.credential_plugins import PLUGIN_TYPES
 from aap_eda.core.utils.credentials import (
     get_secret_fields,
     inputs_from_store,
@@ -274,12 +275,27 @@ class EdaCredentialCreateSerializer(
         if request and "/copy/" in request.path:
             old_inputs = inputs
 
+        # Skip validation for fields with external SMS placeholders
+        # (fields that will be populated by CredentialInputSource at runtime)
+        # Placeholder format: "Value is managed by {plugin_type}: ..."
+        skip_fields = {
+            field_name
+            for field_name, field_value in inputs.items()
+            if isinstance(field_value, str)
+            and field_value.startswith("Value is managed by")
+            and any(
+                f"Value is managed by {plugin}:" in field_value
+                for plugin in PLUGIN_TYPES.keys()
+            )
+        }
+
         errors = validate_inputs(
             credential_type,
             credential_type.inputs,
             inputs,
             "fields",
             old_inputs,
+            skip_fields,
         )
         if bool(errors):
             raise serializers.ValidationError(errors)
@@ -331,12 +347,43 @@ class EdaCredentialUpdateSerializer(
         if self.partial and not bool(inputs):
             return super().validate(data)
 
+        # Skip validation for fields with external SMS placeholder values
+        # (populated by CredentialInputSource at runtime). This includes:
+        # 1. Fields already linked to input sources with placeholder values
+        # 2. Fields being updated to placeholder values (before input source
+        #    creation)
+        def is_external_sms_placeholder(value):
+            return (
+                isinstance(value, str)
+                and value.startswith("Value is managed by")
+                and any(
+                    f"Value is managed by {plugin}:" in value
+                    for plugin in PLUGIN_TYPES.keys()
+                )
+            )
+
+        # Collect field names from existing input sources with placeholders
+        skip_fields = {
+            obj.input_field_name
+            for obj in self.instance.input_sources.all()
+            if is_external_sms_placeholder(inputs.get(obj.input_field_name))
+        }
+
+        # Also include fields being updated to placeholder values
+        # (even if no input source exists yet)
+        skip_fields.update(
+            field_name
+            for field_name, field_value in inputs.items()
+            if is_external_sms_placeholder(field_value)
+        )
+
         errors = validate_inputs(
             credential_type,
             credential_type.inputs,
             inputs,
             "fields",
             old_inputs,
+            skip_fields,
         )
         if bool(errors):
             raise serializers.ValidationError(errors)
