@@ -71,7 +71,7 @@
     "/activation-instances/{id}/logs/": {
       "get": {
         "operationId": "activation_instances_logs_list",
-        "description": "List Activation instance logs",
+        "description": "List Activation instance logs. The maximum page_size is 5000.",
         "parameters": [
           {
             "in": "path",
