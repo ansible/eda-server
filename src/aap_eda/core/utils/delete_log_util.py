@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from math import ceil
 
 from django.db import transaction
-from django.db.models import Max
+from django.db.models import Max, Q
 
 from aap_eda.core import models
 
@@ -52,9 +52,17 @@ class _PurgeOptions:
     cutoff: datetime | None
     cutoff_timestamp: float | None
     selected_ids: set[int] | None
+    selected_instance_ids: set[int] | None
     audit_trail: bool
     internal_job_uuid: str | None
     purge_all_logs: bool
+
+    @property
+    def scoped(self) -> bool:
+        return (
+            self.selected_ids is not None
+            or self.selected_instance_ids is not None
+        )
 
 
 def resolve_activation_ids(
@@ -103,6 +111,30 @@ def resolve_activation_ids(
     return existing_ids
 
 
+def resolve_activation_instance_ids(
+    activation_instance_ids: list[int] | None,
+) -> set[int] | None:
+    """Validate instance IDs and return them, or None when not given."""
+    if activation_instance_ids is None:
+        return None
+    if not activation_instance_ids or any(
+        not isinstance(value, int) or isinstance(value, bool) or value <= 0
+        for value in activation_instance_ids
+    ):
+        raise ValueError("Activation instance IDs must be positive integers.")
+    requested_ids = set(activation_instance_ids)
+    existing_ids = set(
+        models.RulebookProcess.objects.filter(
+            id__in=requested_ids
+        ).values_list("id", flat=True)
+    )
+    if missing := requested_ids - existing_ids:
+        raise ValueError(
+            f"Unknown activation instance IDs: {sorted(missing)}."
+        )
+    return existing_ids
+
+
 def _marker_text(
     cutoff: datetime | None,
     purge_time: datetime,
@@ -110,12 +142,14 @@ def _marker_text(
     tracking_id: str | None,
     orphaned: bool,
     internal_job_uuid: str | None,
+    scoped: bool,
 ) -> str:
     """Format audit marker text with purge metadata."""
     details = [f"Recorded at: {_utc_text(purge_time)}"]
     noun = "record" if count == 1 else "records"
     if cutoff is None:
-        text = f"Purged {count} log {noun} globally."
+        scope = "" if scoped else " globally"
+        text = f"Purged {count} log {noun}{scope}."
     else:
         text = f"Purged {count} log {noun} older than {_utc_text(cutoff)}."
     if internal_job_uuid is not None:
@@ -134,6 +168,7 @@ def _validate_purge_options(
     *,
     activation_ids: list[int] | None,
     activation_names: list[str] | None,
+    activation_instance_ids: list[int] | None,
     audit_trail: bool,
     internal_job_uuid: str | None,
     purge_all_logs: bool,
@@ -141,28 +176,15 @@ def _validate_purge_options(
     """Validate purge parameters and return configuration object."""
     if not isinstance(purge_all_logs, bool):
         raise ValueError("purge_all_logs must be a boolean.")
-    if purge_all_logs:
-        if any(
-            selector is not None
-            for selector in (activation_ids, activation_names)
-        ):
-            raise ValueError(
-                "--purge-all-logs cannot be combined with "
-                "activation selectors."
-            )
-        if not audit_trail:
-            raise ValueError("--purge-all-logs requires audit trail.")
-        selected_ids = None
-        cutoff_timestamp = cutoff.timestamp() if cutoff is not None else None
-    else:
-        if cutoff is None:
-            raise ValueError("A cutoff is required unless purging all logs.")
-        selected_ids = resolve_activation_ids(activation_ids, activation_names)
-        cutoff_timestamp = cutoff.timestamp()
+    if purge_all_logs and not audit_trail:
+        raise ValueError("--purge-all-logs requires audit trail.")
+    if cutoff is None and not purge_all_logs:
+        raise ValueError("A cutoff is required unless purging all logs.")
     return _PurgeOptions(
         cutoff,
-        cutoff_timestamp,
-        selected_ids,
+        cutoff.timestamp() if cutoff is not None else None,
+        resolve_activation_ids(activation_ids, activation_names),
+        resolve_activation_instance_ids(activation_instance_ids),
         audit_trail,
         internal_job_uuid,
         purge_all_logs,
@@ -192,6 +214,7 @@ def _write_audit_marker(
         tracking_id,
         activation_id is None,
         options.internal_job_uuid,
+        options.scoped,
     )
     marker = models.RulebookProcessLog.objects.create(
         activation_instance_id=process_id,
@@ -230,10 +253,6 @@ def _purge_process_logs(process: tuple, options: _PurgeOptions) -> int:
     )
     if options.cutoff_timestamp is not None:
         logs = logs.filter(log_timestamp__lt=options.cutoff_timestamp)
-    if options.selected_ids is not None:
-        logs = logs.filter(
-            activation_instance__activation_id__in=options.selected_ids
-        )
     purge_time = datetime.now(timezone.utc)
     boundary = options.cutoff_timestamp
     if boundary is None:
@@ -275,6 +294,7 @@ def delete_logs_older_than(
     *,
     activation_ids: list[int] | None = None,
     activation_names: list[str] | None = None,
+    activation_instance_ids: list[int] | None = None,
     audit_trail: bool = True,
     internal_job_uuid: str | None = None,
     purge_all_logs: bool = False,
@@ -284,13 +304,19 @@ def delete_logs_older_than(
         cutoff,
         activation_ids=activation_ids,
         activation_names=activation_names,
+        activation_instance_ids=activation_instance_ids,
         audit_trail=audit_trail,
         internal_job_uuid=internal_job_uuid,
         purge_all_logs=purge_all_logs,
     )
     processes = models.RulebookProcess.objects.all()
-    if options.selected_ids is not None:
-        processes = processes.filter(activation_id__in=options.selected_ids)
+    if options.scoped:
+        scope = Q()
+        if options.selected_ids is not None:
+            scope |= Q(activation_id__in=options.selected_ids)
+        if options.selected_instance_ids is not None:
+            scope |= Q(id__in=options.selected_instance_ids)
+        processes = processes.filter(scope)
     highest_process_id = processes.aggregate(max_id=Max("id"))["max_id"]
     if highest_process_id is None:
         return 0
