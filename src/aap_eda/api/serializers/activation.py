@@ -55,7 +55,10 @@ from aap_eda.core.utils.credentials import (
     get_resolved_secrets,
     get_secret_fields,
 )
-from aap_eda.core.utils.delete_log_util import resolve_activation_ids
+from aap_eda.core.utils.delete_log_util import (
+    resolve_activation_ids,
+    resolve_activation_instance_ids,
+)
 from aap_eda.core.utils.k8s_service_name import create_k8s_service_name
 from aap_eda.core.utils.log_retention import retention_cutoff
 from aap_eda.core.utils.rulebook import (
@@ -120,6 +123,12 @@ class LogPurgeRequestSerializer(serializers.Serializer):
         allow_empty=False,
         help_text="Limit deletion to these activation names.",
     )
+    activation_instance_ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1),
+        required=False,
+        allow_empty=False,
+        help_text="Limit deletion to these activation instance IDs.",
+    )
 
     def get_fields(self):
         fields = super().get_fields()
@@ -128,21 +137,18 @@ class LogPurgeRequestSerializer(serializers.Serializer):
             required=False,
             default=False,
             help_text=(
-                "Delete all existing process logs globally. Can be combined "
-                "with before_date or retention_duration to limit deletion "
-                "to older logs. Cannot be combined with activation selectors "
-                "or disabled audit."
+                "Delete all existing process logs, optionally only those "
+                "older than before_date or retention_duration. With "
+                "activation or instance selectors, only the selection is "
+                "purged; without selectors the purge is global. Cannot be "
+                "combined with disabled audit."
             ),
         )
         return fields
 
     @staticmethod
     def _validate_full_purge(attrs):
-        """Reject selector or audit-off combinations with purge-all-logs."""
-        if "activation_ids" in attrs or "activation_names" in attrs:
-            raise serializers.ValidationError(
-                "purge-all-logs cannot be combined with activation selectors."
-            )
+        """Reject disabled audit with purge-all-logs."""
         if not attrs["audit_trail"]:
             raise serializers.ValidationError(
                 "purge-all-logs requires audit_trail=true."
@@ -189,19 +195,24 @@ class LogPurgeRequestSerializer(serializers.Serializer):
 
     @staticmethod
     def _resolve_activations(attrs):
-        """Resolve activation names to IDs."""
-        if "activation_ids" not in attrs and "activation_names" not in attrs:
-            return
+        """Resolve activation names to IDs and validate instance IDs."""
         try:
-            attrs["activation_ids"] = sorted(
-                resolve_activation_ids(
-                    attrs.get("activation_ids"),
-                    attrs.get("activation_names"),
+            if "activation_ids" in attrs or "activation_names" in attrs:
+                attrs["activation_ids"] = sorted(
+                    resolve_activation_ids(
+                        attrs.get("activation_ids"),
+                        attrs.get("activation_names"),
+                    )
                 )
-            )
+                attrs.pop("activation_names", None)
+            if "activation_instance_ids" in attrs:
+                attrs["activation_instance_ids"] = sorted(
+                    resolve_activation_instance_ids(
+                        attrs["activation_instance_ids"]
+                    )
+                )
         except ValueError as exc:
             raise serializers.ValidationError(str(exc)) from exc
-        attrs.pop("activation_names", None)
 
     def validate(self, attrs):
         unknown_fields = set(self.initial_data) - set(self.fields)
@@ -213,8 +224,6 @@ class LogPurgeRequestSerializer(serializers.Serializer):
         if attrs["purge_all_logs"]:
             self._validate_full_purge(attrs)
         self._validate_cutoff(attrs)
-        if attrs["purge_all_logs"]:
-            return attrs
         self._resolve_activations(attrs)
         return attrs
 

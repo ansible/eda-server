@@ -235,8 +235,16 @@ def test_anonymous_purge_uses_api_permission_denial(base_client):
         {"purge-all-logs": True, "before_date": "2999-01-01"},
         {"purge-all-logs": True, "retention_duration": "P0D"},
         {"purge-all-logs": True, "audit_trail": False},
-        {"purge-all-logs": True, "activation_ids": [1]},
-        {"purge-all-logs": True, "activation_names": ["example"]},
+        {"activation_instance_ids": [], "purge-all-logs": True},
+        {"activation_instance_ids": [0], "purge-all-logs": True},
+        {"activation_instance_ids": [-1], "retention_duration": "P1D"},
+        {"activation_instance_ids": ["x"], "purge-all-logs": True},
+        {"activation_instance_ids": [1]},
+        {
+            "activation_instance_ids": [1],
+            "purge-all-logs": True,
+            "audit_trail": False,
+        },
         {"before_date": "2020-01-01", "activation_ids": [0]},
         {"before_date": "2020-01-01", "activation_ids": []},
         {"before_date": "2020-01-01", "activation_names": [""]},
@@ -263,9 +271,12 @@ def test_invalid_purge_request_is_rejected_before_enqueue(
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("invalid_kind", ["id", "name"])
+@pytest.mark.parametrize("invalid_kind", ["id", "name", "instance"])
 def test_mixed_valid_and_unknown_scope_never_queues(
-    superuser_client, default_activation, invalid_kind
+    superuser_client,
+    default_activation,
+    default_activation_instance,
+    invalid_kind,
 ):
     payload = {
         "before_date": "2020-01-01",
@@ -273,8 +284,13 @@ def test_mixed_valid_and_unknown_scope_never_queues(
     }
     if invalid_kind == "id":
         payload["activation_ids"].append(default_activation.id + 99999999)
-    else:
+    elif invalid_kind == "name":
         payload["activation_names"] = ["missing-activation"]
+    else:
+        payload["activation_instance_ids"] = [
+            default_activation_instance.id,
+            default_activation_instance.id + 99999999,
+        ]
 
     with mock.patch("aap_eda.tasks.management.submit_task") as submit_task:
         response = superuser_client.post(PURGE_URL, payload, format="json")
@@ -295,3 +311,82 @@ def test_enqueue_failure_is_not_reported_as_accepted(superuser_client):
 
     assert response.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
     assert response.data == {"detail": "Unable to queue log purge job."}
+
+
+@pytest.mark.django_db
+def test_superuser_queues_purge_all_for_one_instance(
+    superuser_client, default_activation_instance
+):
+    with mock.patch(
+        "aap_eda.tasks.management.submit_task",
+        return_value=({"uuid": str(JOB_ID)}, "default"),
+    ) as submit_task:
+        response = superuser_client.post(
+            PURGE_URL,
+            {
+                "activation_instance_ids": [default_activation_instance.id],
+                "purge-all-logs": True,
+            },
+            format="json",
+        )
+
+    assert response.status_code == status.HTTP_202_ACCEPTED
+    command_options = submit_task.call_args.kwargs["args"][2]
+    assert command_options["activation-instance-ids"] == [
+        default_activation_instance.id
+    ]
+    assert command_options["purge-all-logs"] is True
+    assert "date" not in command_options
+    assert "retention_duration" not in command_options
+
+
+@pytest.mark.django_db
+def test_superuser_queues_purge_all_for_selected_activations(
+    superuser_client, default_activation
+):
+    with mock.patch(
+        "aap_eda.tasks.management.submit_task",
+        return_value=({"uuid": str(JOB_ID)}, "default"),
+    ) as submit_task:
+        response = superuser_client.post(
+            PURGE_URL,
+            {
+                "activation_ids": [default_activation.id],
+                "purge-all-logs": True,
+            },
+            format="json",
+        )
+
+    assert response.status_code == status.HTTP_202_ACCEPTED
+    command_options = submit_task.call_args.kwargs["args"][2]
+    assert command_options["activation-ids"] == [default_activation.id]
+    assert command_options["purge-all-logs"] is True
+
+
+@pytest.mark.django_db
+def test_unknown_instance_id_never_queues(superuser_client):
+    with mock.patch("aap_eda.tasks.management.submit_task") as submit_task:
+        response = superuser_client.post(
+            PURGE_URL,
+            {"activation_instance_ids": [999999], "purge-all-logs": True},
+            format="json",
+        )
+
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+    assert "Unknown activation instance IDs" in str(response.data)
+    submit_task.assert_not_called()
+
+
+@pytest.mark.django_db
+def test_instance_purge_requires_superuser(
+    admin_client, default_activation_instance
+):
+    response = admin_client.post(
+        PURGE_URL,
+        {
+            "activation_instance_ids": [default_activation_instance.id],
+            "purge-all-logs": True,
+        },
+        format="json",
+    )
+    assert response.status_code == status.HTTP_403_FORBIDDEN
