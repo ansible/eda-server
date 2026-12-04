@@ -238,7 +238,7 @@ def test_worker_rejects_missing_cutoff_without_deleting(
 
 
 @pytest.mark.django_db
-def test_worker_lock_contention_is_an_observable_skip():
+def test_worker_lock_contention_skips_non_purge_commands():
     class NotAcquired:
         def __enter__(self):
             return False
@@ -254,7 +254,7 @@ def test_worker_lock_contention_is_an_observable_skip():
         mock.patch("aap_eda.tasks.management.call_command") as call_command,
         mock.patch("aap_eda.tasks.management.logger.warning") as log_warning,
     ):
-        result = _aap_eda_manage("locked-job", "purge_log_records", {})
+        result = _aap_eda_manage("locked-job", "check", {})
 
     assert result["status"] == "skipped"
     assert "advisory lock" in result["reason"]
@@ -262,8 +262,8 @@ def test_worker_lock_contention_is_an_observable_skip():
     log_warning.assert_called_once()
     assert log_warning.call_args.args[1:] == (
         "locked-job",
-        "purge_log_records",
-        "another task holds the advisory lock for purge_log_records",
+        "check",
+        "another task holds the advisory lock for check",
     )
 
 
@@ -328,3 +328,60 @@ def test_worker_keeps_generic_management_command_scope():
         "status": "completed",
     }
     call_command.assert_called_once_with("check", no_color=True, deploy=True)
+
+
+@pytest.mark.django_db
+def test_worker_waits_for_lock_for_log_purge():
+    with (
+        mock.patch("aap_eda.tasks.management.advisory_lock") as lock,
+        mock.patch(
+            "aap_eda.tasks.management.call_command",
+            return_value="Purged 0 log records",
+        ),
+    ):
+        lock.return_value.__enter__.return_value = True
+        _aap_eda_manage("purge-job", "purge_log_records", {})
+
+    lock.assert_called_once_with("purge_log_records", wait=True)
+
+
+@pytest.mark.django_db
+def test_worker_logs_failure_while_waiting_for_lock():
+    with (
+        mock.patch("aap_eda.tasks.management.advisory_lock") as lock,
+        mock.patch("aap_eda.tasks.management.call_command") as call_command,
+        mock.patch(
+            "aap_eda.tasks.management.logger.exception"
+        ) as log_exception,
+    ):
+        lock.return_value.__enter__.side_effect = DispatcherCancel()
+        with pytest.raises(DispatcherCancel):
+            _aap_eda_manage("wait-job", "purge_log_records", {})
+
+    call_command.assert_not_called()
+    log_exception.assert_called_once()
+    assert log_exception.call_args.args[1:] == (
+        "wait-job",
+        "purge_log_records",
+    )
+    assert "waiting for lock" in log_exception.call_args.args[0]
+
+
+@pytest.mark.django_db
+def test_submit_log_purge_forwards_instance_ids():
+    job_id = "712beb16-b7dd-40c9-aa29-a7f734376c7a"
+    with (
+        mock.patch("aap_eda.tasks.management.uuid4", return_value=job_id),
+        mock.patch(
+            "aap_eda.tasks.management.submit_task",
+            return_value=({"uuid": job_id}, "default"),
+        ) as submit_task,
+    ):
+        submit_log_purge(activation_instance_ids=[7], purge_all_logs=True)
+
+    assert submit_task.call_args.kwargs["args"][2] == {
+        "audit_trail": True,
+        "activation-instance-ids": [7],
+        "purge-all-logs": True,
+        "internal-job-uuid": job_id,
+    }

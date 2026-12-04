@@ -14,6 +14,7 @@
 
 import logging
 import re
+from contextlib import ExitStack
 from uuid import uuid4
 
 from ansible_base.lib.utils.db import advisory_lock
@@ -37,6 +38,7 @@ def submit_log_purge(
     retention_duration: str | None = None,
     audit_trail: bool = True,
     activation_ids: list[int] | None = None,
+    activation_instance_ids: list[int] | None = None,
     purge_all_logs: bool = False,
 ) -> str:
     """Submit a fixed-purpose log purge task."""
@@ -47,6 +49,8 @@ def submit_log_purge(
         command_options["retention_duration"] = retention_duration
     if activation_ids is not None:
         command_options["activation-ids"] = activation_ids
+    if activation_instance_ids is not None:
+        command_options["activation-instance-ids"] = activation_instance_ids
     if purge_all_logs:
         command_options["purge-all-logs"] = True
 
@@ -87,7 +91,20 @@ def _aap_eda_manage(job_id: str, command: str, command_options: dict) -> dict:
     logger.info(
         "Management command started job_id=%s command=%s", job_id, command
     )
-    with advisory_lock(command, wait=False) as acquired:
+    # an accepted purge must run: skipping after the API returned 202
+    # would silently drop the user's request
+    wait = command == "purge_log_records"
+    with ExitStack() as stack:
+        try:
+            acquired = stack.enter_context(advisory_lock(command, wait=wait))
+        except BaseException:
+            logger.exception(
+                "Management command failed while waiting for lock "
+                "job_id=%s command=%s",
+                job_id,
+                command,
+            )
+            raise
         if not acquired:
             reason = f"another task holds the advisory lock for {command}"
             logger.warning(
