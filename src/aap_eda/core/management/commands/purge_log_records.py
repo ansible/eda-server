@@ -265,7 +265,15 @@ class Command(BaseCommand):
 
         tag = f"[purge_log_records v{self.VERSION}]"
         noun = "record" if deleted_count == 1 else "records"
-        scope = "for selected activations" if scoped else "globally"
+        targets = " and ".join(
+            label
+            for label, selected in (
+                ("activations", ids is not None or names is not None),
+                ("activation instances", instance_ids is not None),
+            )
+            if selected
+        )
+        scope = f"for selected {targets}" if scoped else "globally"
         if purge_all_logs:
             marker_result = (
                 "Created audit markers for affected processes."

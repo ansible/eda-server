@@ -1496,11 +1496,15 @@ def test_purge_all_logs_for_one_activation_clears_all_its_instances(
 @pytest.mark.django_db
 def test_activation_and_instance_selectors_form_union(prepare_log_records):
     first, second = prepare_log_records[0], prepare_log_records[1]
-    second_instance = (
-        models.RulebookProcess.objects.filter(activation=second)
-        .order_by("id")
-        .first()
+    second_instance, second_sibling = models.RulebookProcess.objects.filter(
+        activation=second
+    ).order_by("id")[:2]
+    sibling_logs = set(
+        models.RulebookProcessLog.objects.filter(
+            activation_instance=second_sibling
+        ).values_list("id", flat=True)
     )
+    assert sibling_logs
 
     delete_log_util.delete_logs_older_than(
         None,
@@ -1522,6 +1526,15 @@ def test_activation_and_instance_selectors_form_union(prepare_log_records):
         )
         .exclude(log__startswith="Purged ")
         .exists()
+    )
+    # an instance selector must not widen to its whole activation
+    assert (
+        set(
+            models.RulebookProcessLog.objects.filter(
+                activation_instance=second_sibling
+            ).values_list("id", flat=True)
+        )
+        == sibling_logs
     )
 
 
@@ -1564,7 +1577,7 @@ def test_cli_purge_all_logs_for_instance_skips_unattached_logs(
         str(target.id),
     )
 
-    assert "for selected activations at all timestamps" in output
+    assert "for selected activation instances at all timestamps" in output
     assert "globally" not in output
     assert models.RulebookProcessLog.objects.filter(pk=unattached_id).exists()
     assert (
@@ -1595,7 +1608,9 @@ def test_cli_instance_selector_with_cutoff(prepare_log_records):
         cutoff,
     )
 
-    assert "for selected activations" in output
+    assert output.startswith("Purged ")
+    assert int(output.split()[1]) > 0
+    assert "for selected activation instances" in output
     assert set(
         _audit_markers().values_list("activation_instance_id", flat=True)
-    ) <= {target.id}
+    ) == {target.id}
