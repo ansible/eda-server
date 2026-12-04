@@ -1192,8 +1192,6 @@ def test_purge_all_logs_with_retention_duration(default_activation_instances):
 @pytest.mark.parametrize(
     "conflicting_options",
     [
-        ("--activation-ids", "1"),
-        ("--activation-names", "example"),
         ("--audit-trail=false",),
     ],
 )
@@ -1544,3 +1542,60 @@ def test_invalid_instance_selector_never_deletes(
         )
 
     assert models.RulebookProcessLog.objects.filter(pk=log.pk).exists()
+
+
+@pytest.mark.django_db
+def test_cli_purge_all_logs_for_instance_skips_unattached_logs(
+    prepare_log_records,
+):
+    target = (
+        models.RulebookProcess.objects.filter(
+            activation=prepare_log_records[0]
+        )
+        .order_by("id")
+        .first()
+    )
+    unattached_id = _insert_unattached_log()
+
+    output = call_command(
+        "purge_log_records",
+        "--purge-all-logs",
+        "--activation-instance-ids",
+        str(target.id),
+    )
+
+    assert "for selected activations at all timestamps" in output
+    assert "globally" not in output
+    assert models.RulebookProcessLog.objects.filter(pk=unattached_id).exists()
+    assert (
+        not models.RulebookProcessLog.objects.filter(
+            activation_instance=target
+        )
+        .exclude(log__startswith="Purged ")
+        .exists()
+    )
+
+
+@pytest.mark.django_db
+def test_cli_instance_selector_with_cutoff(prepare_log_records):
+    target = (
+        models.RulebookProcess.objects.filter(
+            activation=prepare_log_records[0]
+        )
+        .order_by("id")
+        .first()
+    )
+    cutoff = (timezone.now() - timedelta(days=5)).strftime("%Y-%m-%d")
+
+    output = call_command(
+        "purge_log_records",
+        "--activation-instance-ids",
+        str(target.id),
+        "--date",
+        cutoff,
+    )
+
+    assert "for selected activations" in output
+    assert set(
+        _audit_markers().values_list("activation_instance_id", flat=True)
+    ) <= {target.id}
