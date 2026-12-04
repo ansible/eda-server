@@ -29,6 +29,14 @@ runs:
       shell: bash
       run: openapi-spec-validator openapi.json
 
+    - name: Verify openapi.json is tracked
+      shell: bash
+      run: |
+        if ! git ls-files --error-unmatch openapi.json >/dev/null 2>&1; then
+          echo "::error::openapi.json is not tracked by git. Commit the generated spec so the drift check has a baseline."
+          exit 1
+        fi
+
     - name: Check committed openapi.json for drift
       shell: bash
       run: |
