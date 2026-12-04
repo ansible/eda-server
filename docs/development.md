@@ -471,17 +471,22 @@ Do **not** confuse the two — see the command docstring in
   `retention_duration`. Only rows with `log_timestamp` strictly before the
   cutoff qualify, including earlier audit markers. Future UTC cutoffs are
   rejected.
-- **Purge logs globally:** Send `"purge-all-logs": true` without activation
+- **Purge logs globally:** Send `"purge-all-logs": true` without
   selectors. Alone, it deletes logs at every timestamp. Combine it with
   `before_date` or `retention_duration` to delete only older logs, including
   unattached logs. Each affected process receives a new audit marker; unattached
   logs cannot receive one. The deleted count includes earlier markers. If
   processes keep writing logs, new rows can appear during or after the purge.
   Without a cutoff or this flag, the API returns HTTP 400 before queueing.
+- **Purge everything for a selection:** Combine `"purge-all-logs": true` with
+  selectors to delete every stored log of the selected activations or
+  instances, with or without a cutoff. Unattached logs are never touched by a
+  scoped purge.
 - **Choose the scope:** With no selectors, qualifying logs from every
   process are included, including processes without an activation.
-  `activation_ids` and `activation_names` select the union of matching
-  activations. Empty or unknown selectors are rejected before queueing.
+  `activation_ids`, `activation_names`, and `activation_instance_ids` select
+  the union of matching activations and instances. Empty or unknown selectors
+  are rejected before queueing.
 - **Choose audit behavior:** Audit markers are enabled by default. Set API
   `audit_trail` to `false` to disable them.
 
@@ -504,6 +509,15 @@ Content-Type: application/json
 {"purge-all-logs": true}
 ```
 
+To delete every stored log of one activation instance:
+
+```http
+POST /api/eda/v1/logs/purge/
+Content-Type: application/json
+
+{"purge-all-logs": true, "activation_instance_ids": [42]}
+```
+
 To purge logs globally before a cutoff:
 
 ```http
@@ -519,13 +533,14 @@ Content-Type: application/json
   months and years in a duration are subtracted in UTC. If the target month
   lacks the original day, the cutoff uses that month's final day.
 - Use `--purge-all-logs` alone to delete every existing log, or combine it
-  with `--date` or `--retention-duration` to delete only older logs globally.
-  This flag cannot be combined with activation selectors or
-  `--audit-trail=false`. Omitting both a cutoff and this flag raises a command
-  error before deletion.
-- Use `--activation-ids 123 456`, `--activation-names name1 name2`, or both to
-  limit deletion to the selected activations. Omit both to include every
-  activation and processes without an activation.
+  with `--date` or `--retention-duration` to delete only older logs. With
+  selectors it applies only to the selection and leaves unattached logs
+  alone. This flag cannot be combined with `--audit-trail=false`. Omitting
+  both a cutoff and this flag raises a command error before deletion.
+- Use `--activation-ids 123 456`, `--activation-names name1 name2`,
+  `--activation-instance-ids 7 8`, or any combination to limit deletion to
+  their union. Omit all of them to include every activation and processes
+  without an activation.
 - Use `--audit-trail=true` or `--audit-trail=false`. A bare `--audit-trail` is
   invalid. Default is True.
 - The optional `--internal-job-uuid` accepts a UUID or a custom ID of 1-128
@@ -548,8 +563,12 @@ Content-Type: application/json
 
 **Check the outcome**
 
+- Purges run one at a time. A purge submitted while another is running waits
+  for it instead of being skipped. The wait counts toward the purge task
+  timeout, and a purge that times out while waiting logs
+  `failed while waiting for lock`.
 - Inspect default-worker logs by the returned job ID for started, completed,
-  skipped, and failed outcomes, including `deleted_count`:
+  and failed outcomes, including `deleted_count`:
 
 ```shell
 JOB_ID=<job-id-from-response>
