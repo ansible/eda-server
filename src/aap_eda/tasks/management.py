@@ -21,6 +21,8 @@ from ansible_base.lib.utils.db import advisory_lock
 from dispatcherd.publish import submit_task
 from django.conf import settings
 from django.core.management import call_command
+from django.db import connection
+from psycopg import pq
 
 from aap_eda import utils
 from aap_eda.core.utils.delete_log_util import LogPurgeError
@@ -98,6 +100,35 @@ def _aap_eda_manage(job_id: str, command: str, command_options: dict) -> dict:
         try:
             acquired = stack.enter_context(advisory_lock(command, wait=wait))
         except BaseException:
+            # a dispatcherd cancel/timeout signal interrupts the blocking
+            # pg_advisory_lock client-side only; cancel it server-side so an
+            # orphaned session is never granted the lock
+            pg_conn = connection.connection
+            if (
+                pg_conn is not None
+                and pg_conn.info.transaction_status
+                == pq.TransactionStatus.ACTIVE
+            ):
+                # cleanup must not replace the original exception
+                try:
+                    pg_conn.cancel_safe()
+                except Exception:
+                    logger.warning(
+                        "Failed to cancel lock wait job_id=%s command=%s",
+                        job_id,
+                        command,
+                        exc_info=True,
+                    )
+                try:
+                    connection.close()
+                except Exception:
+                    logger.warning(
+                        "Failed to close connection after lock wait "
+                        "job_id=%s command=%s",
+                        job_id,
+                        command,
+                        exc_info=True,
+                    )
             logger.exception(
                 "Management command failed while waiting for lock "
                 "job_id=%s command=%s",
