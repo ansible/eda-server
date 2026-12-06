@@ -364,6 +364,57 @@ def test_superuser_queues_purge_all_for_selected_activations(
 
 
 @pytest.mark.django_db
+def test_superuser_queues_purge_all_for_named_activation(
+    superuser_client, default_activation
+):
+    with mock.patch(
+        "aap_eda.tasks.management.submit_task",
+        return_value=({"uuid": str(JOB_ID)}, "default"),
+    ) as submit_task:
+        response = superuser_client.post(
+            PURGE_URL,
+            {
+                "activation_names": [default_activation.name],
+                "purge-all-logs": True,
+            },
+            format="json",
+        )
+
+    assert response.status_code == status.HTTP_202_ACCEPTED
+    command_options = submit_task.call_args.kwargs["args"][2]
+    assert command_options["activation-ids"] == [default_activation.id]
+    assert "activation-names" not in command_options
+    assert command_options["purge-all-logs"] is True
+
+
+@pytest.mark.django_db
+def test_named_activation_and_instance_ids_are_queued_together(
+    superuser_client, new_activation, default_activation_instance
+):
+    with mock.patch(
+        "aap_eda.tasks.management.submit_task",
+        return_value=({"uuid": str(JOB_ID)}, "default"),
+    ) as submit_task:
+        response = superuser_client.post(
+            PURGE_URL,
+            {
+                "activation_names": [new_activation.name],
+                "activation_instance_ids": [default_activation_instance.id],
+                "before_date": "2020-01-01",
+            },
+            format="json",
+        )
+
+    assert response.status_code == status.HTTP_202_ACCEPTED
+    command_options = submit_task.call_args.kwargs["args"][2]
+    assert command_options["activation-ids"] == [new_activation.id]
+    assert command_options["activation-instance-ids"] == [
+        default_activation_instance.id
+    ]
+    assert "activation-names" not in command_options
+
+
+@pytest.mark.django_db
 def test_unknown_instance_id_never_queues(superuser_client):
     with mock.patch("aap_eda.tasks.management.submit_task") as submit_task:
         response = superuser_client.post(
