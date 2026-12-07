@@ -408,9 +408,13 @@ async def test_handle_actions_with_empty_job_uuid(
         pass
 
 
+@pytest.mark.parametrize(
+    "action_name", ["run_job_template", "run_workflow_template"]
+)
 @pytest.mark.django_db(transaction=True)
 async def test_handle_actions(
     default_organization: models.Organization,
+    action_name: str,
 ):
     rulebook_process_id = await _prepare_db_data(default_organization)
     job_instance = await _prepare_job_instance()
@@ -429,6 +433,7 @@ async def test_handle_actions(
         DUMMY_UUID,
         "2023-03-29T15:00:17.260803Z",
         _matching_events(),
+        action_name=action_name,
     )
     await ws_communicator.send_json_to(payload)
     await ws_communicator.wait()
@@ -1302,7 +1307,7 @@ def create_action_payload(
     action_status="successful",
     action_name="run_playbook",
     action_url="https://www.example.com/",
-    controller_job_id="55",
+    controller_job_id=55,
 ):
     return {
         "type": "Action",
