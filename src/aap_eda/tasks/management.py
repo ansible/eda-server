@@ -88,6 +88,41 @@ def aap_eda_manage_commands(
     return str(job_data["uuid"])
 
 
+def _cancel_interrupted_lock_wait(job_id: str, command: str) -> None:
+    """Cancel a pg_advisory_lock call left running by an interruption.
+
+    A dispatcherd cancel/timeout signal interrupts the blocking call
+    client-side only; cancel it server-side so an orphaned session is
+    never granted the lock. Cleanup errors are logged, never raised, so
+    they cannot replace the original exception.
+    """
+    pg_conn = connection.connection
+    if (
+        pg_conn is None
+        or pg_conn.info.transaction_status != pq.TransactionStatus.ACTIVE
+    ):
+        return
+    try:
+        pg_conn.cancel_safe()
+    except Exception:
+        logger.warning(
+            "Failed to cancel lock wait job_id=%s command=%s",
+            job_id,
+            command,
+            exc_info=True,
+        )
+    try:
+        connection.close()
+    except Exception:
+        logger.warning(
+            "Failed to close connection after lock wait "
+            "job_id=%s command=%s",
+            job_id,
+            command,
+            exc_info=True,
+        )
+
+
 def _aap_eda_manage(job_id: str, command: str, command_options: dict) -> dict:
     """Run a management command under an advisory lock."""
     logger.info(
@@ -100,35 +135,7 @@ def _aap_eda_manage(job_id: str, command: str, command_options: dict) -> dict:
         try:
             acquired = stack.enter_context(advisory_lock(command, wait=wait))
         except BaseException:
-            # a dispatcherd cancel/timeout signal interrupts the blocking
-            # pg_advisory_lock client-side only; cancel it server-side so an
-            # orphaned session is never granted the lock
-            pg_conn = connection.connection
-            if (
-                pg_conn is not None
-                and pg_conn.info.transaction_status
-                == pq.TransactionStatus.ACTIVE
-            ):
-                # cleanup must not replace the original exception
-                try:
-                    pg_conn.cancel_safe()
-                except Exception:
-                    logger.warning(
-                        "Failed to cancel lock wait job_id=%s command=%s",
-                        job_id,
-                        command,
-                        exc_info=True,
-                    )
-                try:
-                    connection.close()
-                except Exception:
-                    logger.warning(
-                        "Failed to close connection after lock wait "
-                        "job_id=%s command=%s",
-                        job_id,
-                        command,
-                        exc_info=True,
-                    )
+            _cancel_interrupted_lock_wait(job_id, command)
             logger.exception(
                 "Management command failed while waiting for lock "
                 "job_id=%s command=%s",
