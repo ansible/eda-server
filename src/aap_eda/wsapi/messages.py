@@ -14,7 +14,7 @@
 
 from typing import Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 
 class Message(BaseModel):
@@ -47,6 +47,12 @@ class ActionMessage(Message):
     message: Optional[str] = None
     kind: Optional[str] = None
     controller_job_id: Optional[str] = None
+
+    @field_validator("controller_job_id", mode="before")
+    @classmethod
+    def cast_controller_job_id_to_str(cls, value):
+        """Preserve support for numeric Controller job IDs."""
+        return str(value) if value is not None else None
 
 
 class AnsibleEventMessage(Message):
