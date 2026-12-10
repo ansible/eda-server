@@ -28,11 +28,7 @@ from aap_eda.settings.post_load import apply_resource_server_auth, post_loading
 @pytest.fixture
 def mock_settings():
     """Create a mock settings object similar to the bootstrap path."""
-    # Create a fresh Dynaconf instance for each test to avoid state pollution
-    mock_settings = Dynaconf(
-        settings_files=[defaults.__file__, core.__file__],
-        fresh=True,  # Force a fresh load of settings
-    )
+    mock_settings = Dynaconf(settings_files=[defaults.__file__, core.__file__])
     mock_settings.SECRET_KEY = "secret"
     return mock_settings
 
