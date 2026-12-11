@@ -312,17 +312,15 @@ class Engine(ContainerEngine):
 
             log_args = {"timestamps": True, "stderr": True}
             last_timestamp = None
-            num_wrote_lines = 0
             if since:
                 log_args["since"] = since
-                num_wrote_lines = log_handler.num_log_write_from(since)
+                # podman re-reads the whole second; skip lines already
+                # stored, keeping manager messages written in that second
+                log_handler.skip_stored_lines_from(since)
 
             container = self.client.containers.get(container_id)
 
-            for i, logline in enumerate(container.logs(**log_args)):
-                if i < num_wrote_lines:
-                    continue
-
+            for logline in container.logs(**log_args):
                 log = logline.decode("utf-8").strip()
                 log_parts = log.split(" ", 1)
                 last_timestamp = log_parts[0]
@@ -331,6 +329,7 @@ class Engine(ContainerEngine):
                         lines=log_parts[1],
                         flush=False,
                         timestamp=False,
+                        rulebook_output=True,
                         log_timestamp=int(
                             parser.parse(last_timestamp).timestamp()
                         ),
