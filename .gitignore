@@ -33,9 +33,6 @@ Taskfile.yaml
 # Dispatcherd development
 dispatcherd/
 
-# OpenAPI
-openapi.json
-
 # AI Development
 .claude/
 .codegraph/

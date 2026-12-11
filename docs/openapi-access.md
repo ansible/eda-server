@@ -18,8 +18,7 @@ The generated spec file can be found at:
 
 You can also generate the OpenAPI spec offline, without starting EDA:
 ```bash
-python src/aap_eda/manage.py spectacular --file openapi.yaml
-python src/aap_eda/manage.py spectacular --file openapi.json
+poetry run python3 scripts/check_openapi_compliance.py --generate
 ```
 
 You can easily check schema version at runtime:
