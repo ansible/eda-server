@@ -1,0 +1,25 @@
+---
+# Caller workflow for changelog fragment enforcement.
+# Consumes reusable workflow from ansible/actions.
+# Jira: AAP-86437
+name: "API: Changelog Fragment Enforcement"
+
+on:
+  pull_request:
+    branches:
+      - main
+      - stable-*
+    paths:
+      - 'openapi.json'
+      - 'api_changelog/fragments/**'
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  enforce:
+    uses: ansible/actions/.github/workflows/openapi-changelog-fragment.yml@646c67eb5b34eeaa83432ae45691943de3eef09e
+    with:
+      spec-paths: "openapi.json"
+      fragment-dir: "api_changelog/fragments"
