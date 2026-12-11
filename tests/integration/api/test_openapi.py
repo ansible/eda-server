@@ -112,6 +112,7 @@ def test_log_purge_openapi_contract(admin_client):
         "audit_trail",
         "activation_ids",
         "activation_names",
+        "activation_instance_ids",
         "purge-all-logs",
     }
     assert request_properties["audit_trail"]["default"] is True

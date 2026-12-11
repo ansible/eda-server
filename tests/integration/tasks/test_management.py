@@ -6,12 +6,16 @@
 #
 #      http://www.apache.org/licenses/LICENSE-2.0
 
+import signal
 from datetime import datetime, timezone
 from unittest import mock
+from zlib import crc32
 
+import psycopg
 import pytest
 from dispatcherd.worker.exceptions import DispatcherCancel
 from django.core.management.base import CommandError
+from django.db import connection
 
 from aap_eda.core import models
 from aap_eda.core.utils.delete_log_util import LogPurgeError
@@ -238,7 +242,7 @@ def test_worker_rejects_missing_cutoff_without_deleting(
 
 
 @pytest.mark.django_db
-def test_worker_lock_contention_is_an_observable_skip():
+def test_worker_lock_contention_skips_non_purge_commands():
     class NotAcquired:
         def __enter__(self):
             return False
@@ -254,7 +258,7 @@ def test_worker_lock_contention_is_an_observable_skip():
         mock.patch("aap_eda.tasks.management.call_command") as call_command,
         mock.patch("aap_eda.tasks.management.logger.warning") as log_warning,
     ):
-        result = _aap_eda_manage("locked-job", "purge_log_records", {})
+        result = _aap_eda_manage("locked-job", "check", {})
 
     assert result["status"] == "skipped"
     assert "advisory lock" in result["reason"]
@@ -262,8 +266,8 @@ def test_worker_lock_contention_is_an_observable_skip():
     log_warning.assert_called_once()
     assert log_warning.call_args.args[1:] == (
         "locked-job",
-        "purge_log_records",
-        "another task holds the advisory lock for purge_log_records",
+        "check",
+        "another task holds the advisory lock for check",
     )
 
 
@@ -328,3 +332,126 @@ def test_worker_keeps_generic_management_command_scope():
         "status": "completed",
     }
     call_command.assert_called_once_with("check", no_color=True, deploy=True)
+
+
+@pytest.mark.django_db
+def test_worker_waits_for_lock_for_log_purge():
+    with (
+        mock.patch("aap_eda.tasks.management.advisory_lock") as lock,
+        mock.patch(
+            "aap_eda.tasks.management.call_command",
+            return_value="Purged 0 log records",
+        ),
+    ):
+        lock.return_value.__enter__.return_value = True
+        _aap_eda_manage("purge-job", "purge_log_records", {})
+
+    lock.assert_called_once_with("purge_log_records", wait=True)
+
+
+@pytest.mark.django_db
+def test_worker_logs_failure_while_waiting_for_lock():
+    with (
+        mock.patch("aap_eda.tasks.management.advisory_lock") as lock,
+        mock.patch("aap_eda.tasks.management.call_command") as call_command,
+        mock.patch(
+            "aap_eda.tasks.management.logger.exception"
+        ) as log_exception,
+    ):
+        lock.return_value.__enter__.side_effect = DispatcherCancel()
+        with pytest.raises(DispatcherCancel):
+            _aap_eda_manage("wait-job", "purge_log_records", {})
+
+    call_command.assert_not_called()
+    log_exception.assert_called_once()
+    assert log_exception.call_args.args[1:] == (
+        "wait-job",
+        "purge_log_records",
+    )
+    assert "waiting for lock" in log_exception.call_args.args[0]
+
+
+def test_failed_lock_wait_cleanup_keeps_original_exception():
+    with (
+        mock.patch("aap_eda.tasks.management.advisory_lock") as lock,
+        mock.patch("aap_eda.tasks.management.connection") as db,
+        mock.patch("aap_eda.tasks.management.logger") as logger,
+    ):
+        lock.return_value.__enter__.side_effect = DispatcherCancel()
+        db.connection.info.transaction_status = (
+            psycopg.pq.TransactionStatus.ACTIVE
+        )
+        db.connection.cancel_safe.side_effect = psycopg.OperationalError()
+        db.close.side_effect = psycopg.OperationalError()
+        with pytest.raises(DispatcherCancel):
+            _aap_eda_manage("wait-job", "purge_log_records", {})
+
+    assert logger.warning.call_count == 2
+    logger.exception.assert_called_once()
+
+
+def _purge_lock_id() -> int:
+    # same crc32 mapping advisory_lock applies to string lock ids
+    pos = crc32(b"purge_log_records")
+    lock_id = (2**31 - 1) & pos
+    if pos & 2**31:
+        lock_id -= 2**31
+    return lock_id
+
+
+@pytest.mark.django_db(transaction=True)
+def test_cancel_while_waiting_for_lock_does_not_orphan_lock_request():
+    db = connection.settings_dict
+    conninfo = {
+        "host": db["HOST"],
+        "port": db["PORT"],
+        "dbname": db["NAME"],
+        "user": db["USER"],
+        "password": db["PASSWORD"],
+        "autocommit": True,
+    }
+    lock_id = _purge_lock_id()
+
+    def cancel(*_):
+        # dispatcherd's worker SIGUSR1 handler raises the same exception
+        raise DispatcherCancel
+
+    with (
+        psycopg.connect(**conninfo) as holder,
+        psycopg.connect(**conninfo) as observer,
+    ):
+        holder.execute("SELECT pg_advisory_lock(%s)", (lock_id,))
+        previous = signal.signal(signal.SIGALRM, cancel)
+        signal.setitimer(signal.ITIMER_REAL, 0.5)
+        try:
+            with pytest.raises(DispatcherCancel):
+                _aap_eda_manage("wait-job", "purge_log_records", {})
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous)
+
+        holder.execute("SELECT pg_advisory_unlock(%s)", (lock_id,))
+        # an orphaned waiter would be granted the lock at unlock time
+        assert observer.execute(
+            "SELECT pg_try_advisory_lock(%s)", (lock_id,)
+        ).fetchone()[0]
+
+
+@pytest.mark.django_db
+def test_submit_log_purge_forwards_instance_ids():
+    job_id = "712beb16-b7dd-40c9-aa29-a7f734376c7a"
+    with (
+        mock.patch("aap_eda.tasks.management.uuid4", return_value=job_id),
+        mock.patch(
+            "aap_eda.tasks.management.submit_task",
+            return_value=({"uuid": job_id}, "default"),
+        ) as submit_task,
+    ):
+        submit_log_purge(activation_instance_ids=[7], purge_all_logs=True)
+
+    assert submit_task.call_args.kwargs["args"][2] == {
+        "audit_trail": True,
+        "activation-instance-ids": [7],
+        "purge-all-logs": True,
+        "internal-job-uuid": job_id,
+    }

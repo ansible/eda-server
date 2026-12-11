@@ -32,17 +32,18 @@ from aap_eda.core.utils.log_retention import retention_cutoff
 
 
 class Command(BaseCommand):
-    """Purge old logs globally or for selected activations."""
+    """Purge logs globally or for selected activations or instances."""
 
-    VERSION = "1.1.1"
+    VERSION = "1.2.0"
 
     help = (
         "Purge log records older than exactly one cutoff, or use "
-        "--purge-all-logs with an optional cutoff to delete logs globally "
-        "and leave one audit marker per affected process. Without activation "
-        "selectors, include every process (including orphaned processes). "
-        "Activation IDs and names limit deletion to their union. "
-        "One audit marker per affected process is enabled by default."
+        "--purge-all-logs (with an optional cutoff) to delete all matching "
+        "logs. Activation IDs, names, and instance IDs limit any purge to "
+        "their union; without selectors every process is included "
+        "(including orphaned processes), and --purge-all-logs also deletes "
+        "unattached logs. One audit marker per affected process is enabled "
+        "by default."
     )
 
     def get_version(self):
@@ -65,6 +66,13 @@ class Command(BaseCommand):
                 "Limit deletion to these activation names (e.g., "
                 "ActivationName1 ActivationName2)."
             ),
+        )
+        parser.add_argument(
+            "--activation-instance-ids",
+            nargs="+",
+            type=int,
+            dest="activation-instance-ids",
+            help="Limit deletion to these activation instance IDs.",
         )
         parser.add_argument(
             "--date",
@@ -90,12 +98,12 @@ class Command(BaseCommand):
             dest="purge-all-logs",
             action="store_true",
             help=(
-                "Delete all existing process logs. When used alone, deletes "
-                "every log at every timestamp. When combined with --date or "
-                "--retention-duration, deletes logs older than the cutoff "
-                "across all activations. Also deletes unattached logs "
-                "(filtered by cutoff when provided). Cannot be combined "
-                "with activation selectors or --audit-trail=false."
+                "Delete all existing process logs, optionally limited to "
+                "logs older than --date or --retention-duration. With "
+                "activation or instance selectors, only the selection is "
+                "purged. Without selectors, every process is purged and "
+                "unattached logs are deleted too. Cannot be combined with "
+                "--audit-trail=false."
             ),
         )
         parser.add_argument(
@@ -158,16 +166,9 @@ class Command(BaseCommand):
 
     def _purge_mode(self, options: dict) -> tuple[bool, datetime | None]:
         """Resolve and validate the purge scope and cutoff from CLI options."""
-        ids = options.get("activation-ids")
-        names = options.get("activation-names")
         purge_all_logs = options.get("purge-all-logs", False)
         if not isinstance(purge_all_logs, bool):
             raise CommandError("--purge-all-logs must be a boolean flag.")
-        if purge_all_logs and (ids is not None or names is not None):
-            raise CommandError(
-                "--purge-all-logs cannot be combined with "
-                "activation selectors."
-            )
         has_cutoff = (
             options.get("date") is not None
             or options.get("retention_duration") is not None
@@ -235,6 +236,8 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         ids = options.get("activation-ids")
         names = options.get("activation-names")
+        instance_ids = options.get("activation-instance-ids")
+        scoped = any(v is not None for v in (ids, names, instance_ids))
         purge_all_logs, cutoff = self._purge_mode(options)
         job_uuid = self._validated_job_uuid(options.get("internal-job-uuid"))
         audit_trail = self._validated_audit_trail(
@@ -246,11 +249,13 @@ class Command(BaseCommand):
                 cutoff,
                 activation_ids=ids,
                 activation_names=names,
+                activation_instance_ids=instance_ids,
                 audit_trail=audit_trail,
                 internal_job_uuid=job_uuid,
                 purge_all_logs=purge_all_logs,
             )
-            if purge_all_logs:
+            deleted_count = process_deleted_count
+            if purge_all_logs and not scoped:
                 deleted_count = self._delete_unattached_logs(
                     process_deleted_count,
                     cutoff.timestamp() if cutoff is not None else None,
@@ -258,33 +263,34 @@ class Command(BaseCommand):
         except (LogPurgeError, ValueError) as exc:
             raise CommandError(str(exc)) from exc
 
+        tag = f"[purge_log_records v{self.VERSION}]"
+        noun = "record" if deleted_count == 1 else "records"
+        targets = " and ".join(
+            label
+            for label, selected in (
+                ("activations", ids is not None or names is not None),
+                ("activation instances", instance_ids is not None),
+            )
+            if selected
+        )
+        scope = f"for selected {targets}" if scoped else "globally"
         if purge_all_logs:
             marker_result = (
                 "Created audit markers for affected processes."
                 if process_deleted_count
                 else "No audit markers created."
             )
-            noun = "record" if deleted_count == 1 else "records"
-            tag = f"[purge_log_records v{self.VERSION}]"
             if cutoff is not None:
                 cutoff_str = cutoff.strftime("%Y-%m-%d %H:%M:%S UTC")
                 return self.style.SUCCESS(
-                    f"Purged {deleted_count} log {noun} globally older "
+                    f"Purged {deleted_count} log {noun} {scope} older "
                     f"than {cutoff_str}. {marker_result} {tag}"
                 )
             return self.style.SUCCESS(
-                f"Purged {deleted_count} log {noun} globally at all "
+                f"Purged {deleted_count} log {noun} {scope} at all "
                 f"timestamps. {marker_result} {tag}"
             )
-
-        tag = f"[purge_log_records v{self.VERSION}]"
-        noun = "record" if process_deleted_count == 1 else "records"
-        scope = (
-            "globally"
-            if ids is None and names is None
-            else "for selected activations"
-        )
         return self.style.SUCCESS(
-            f"Purged {process_deleted_count} log {noun} older than "
+            f"Purged {deleted_count} log {noun} older than "
             f"{cutoff.strftime('%Y-%m-%d %H:%M:%S UTC')} {scope}. {tag}"
         )
