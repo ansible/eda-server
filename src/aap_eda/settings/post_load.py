@@ -394,9 +394,19 @@ def apply_resource_sync_interval(settings: Dynaconf) -> None:
     tasks = settings.get("DISPATCHERD_SCHEDULE_TASKS")
     if not tasks or RESOURCE_SYNC_TASK not in tasks:
         return
-    tasks[RESOURCE_SYNC_TASK] = {
+    entry = {
         "schedule": settings.get("RESOURCE_SYNC_INTERVAL_SECONDS", 900)
     }
+    tasks[RESOURCE_SYNC_TASK] = entry
+    # Worker settings may hold a copy after dynaconf update(); keep it in sync.
+    worker = settings.get("DISPATCHERD_DEFAULT_WORKER_SETTINGS") or {}
+    scheduled = (
+        (worker.get("producers") or {})
+        .get("ScheduledProducer", {})
+        .get("task_schedule")
+    )
+    if scheduled is not None and RESOURCE_SYNC_TASK in scheduled:
+        scheduled[RESOURCE_SYNC_TASK] = entry
 
 
 def _set_resource_server(settings: Dynaconf) -> None:

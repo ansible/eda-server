@@ -115,6 +115,16 @@ def test_apply_resource_sync_interval_after_dab_default(mock_settings):
         "VALIDATE_HTTPS": False,
     }
     post_loading(mock_settings)
+    # Simulate dynaconf copying the schedule into worker settings.
+    mock_settings.DISPATCHERD_DEFAULT_WORKER_SETTINGS = {
+        "producers": {
+            "ScheduledProducer": {
+                "task_schedule": {
+                    RESOURCE_SYNC_TASK: {"schedule": 900},
+                }
+            }
+        }
+    }
     mock_settings.RESOURCE_SYNC_INTERVAL_SECONDS = 30
     apply_resource_sync_interval(mock_settings)
     assert (
@@ -123,6 +133,10 @@ def test_apply_resource_sync_interval_after_dab_default(mock_settings):
         ]
         == 30
     )
+    worker_schedule = mock_settings.DISPATCHERD_DEFAULT_WORKER_SETTINGS[
+        "producers"
+    ]["ScheduledProducer"]["task_schedule"]
+    assert worker_schedule[RESOURCE_SYNC_TASK]["schedule"] == 30
 
 
 def test_apply_resource_sync_interval_noop_without_task(mock_settings):
