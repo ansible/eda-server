@@ -1227,7 +1227,7 @@ bcrypt = ["bcrypt"]
 
 [[package]]
 name = "django-ansible-base"
-version = "2026.12.11.0.dev41+ge5d15a7fd"
+version = "2026.12.14.0.dev42+g477d8f5d4"
 description = "A Django app used by ansible services"
 optional = false
 python-versions = ">=3.12"
@@ -1270,7 +1270,7 @@ testing = ["cryptography", "pytest", "pytest-django"]
 type = "git"
 url = "https://github.com/ansible/django-ansible-base.git"
 reference = "devel"
-resolved_reference = "e5d15a7fdd0329f3b74481c1a7ea9fe59084be99"
+resolved_reference = "477d8f5d4b58546e3875767210263bc4886f0005"
 
 [[package]]
 name = "django-crum"
@@ -2745,14 +2745,14 @@ files = [
 
 [[package]]
 name = "podman"
-version = "5.4.0.1"
+version = "5.8.0"
 description = "Bindings for Podman RESTful API"
 optional = false
 python-versions = ">=3.9"
 groups = ["main"]
 files = [
-    {file = "podman-5.4.0.1-py3-none-any.whl", hash = "sha256:abd32e49a66bf18a680d9a0ac3989a3f4a3cc7293bc2a5060653276d8ee712f4"},
-    {file = "podman-5.4.0.1.tar.gz", hash = "sha256:ee537aaa44ba530fad7cd939d886a7632f9f7018064e7831e8cb614c54cb1789"},
+    {file = "podman-5.8.0-py3-none-any.whl", hash = "sha256:0c0383386fc926e15b58890a727d8bb53b0c42730a5c610db391bfd20310ceeb"},
+    {file = "podman-5.8.0.tar.gz", hash = "sha256:bc39b77f4a6a0598bbe860d199e0d54ef2ec551131ae7eab66f0557c43331fb3"},
 ]
 
 [package.dependencies]
@@ -4823,4 +4823,4 @@ dev = ["psycopg-binary"]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.12,<3.13"
-content-hash = "0ef1a20c1f44bbcf104f47b3c7ba7a0fdd28c4c8b3b7d5c041583e62062b410e"
+content-hash = "4206c503f3620ac6e7a43a1dc7351d73f1dbc2fe9c0697b410baca01c15af075"
