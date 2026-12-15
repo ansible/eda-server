@@ -21,6 +21,8 @@ from dynaconf import Dynaconf
 from aap_eda.core.enums import RulebookProcessLogLevel
 from aap_eda.settings import core, defaults
 from aap_eda.settings.post_load import (
+    RESOURCE_SYNC_TASK,
+    apply_resource_sync_interval,
     get_boolean,
     get_rulebook_process_log_level,
     post_loading,
@@ -86,19 +88,46 @@ def test_get_boolean_exception(mock_settings):
         get_boolean(mock_settings, "DEBUG")
 
 
-def test_resource_server_sync(mock_settings):
+@pytest.mark.parametrize("interval,expected", [(None, 900), (1800, 1800)])
+def test_resource_server_sync(mock_settings, interval, expected):
+    mock_settings.RESOURCE_SERVER = {
+        "SECRET_KEY": "secret",
+        "URL": "https://localhost",
+        "VALIDATE_HTTPS": False,
+    }
+    if interval is not None:
+        mock_settings.RESOURCE_SYNC_INTERVAL_SECONDS = interval
+    post_loading(mock_settings)
+    assert RESOURCE_SYNC_TASK in mock_settings.DISPATCHERD_SCHEDULE_TASKS
+    assert (
+        mock_settings.DISPATCHERD_SCHEDULE_TASKS[RESOURCE_SYNC_TASK][
+            "schedule"
+        ]
+        == expected
+    )
+
+
+def test_apply_resource_sync_interval_after_dab_default(mock_settings):
+    """DAB defaults load after post_loading; refresh picks them up."""
     mock_settings.RESOURCE_SERVER = {
         "SECRET_KEY": "secret",
         "URL": "https://localhost",
         "VALIDATE_HTTPS": False,
     }
     post_loading(mock_settings)
-    # With dispatcherd, sync tasks are scheduled differently
-    task_func = "aap_eda.tasks.shared_resources.resync_shared_resources"
-    assert task_func in mock_settings.DISPATCHERD_SCHEDULE_TASKS
+    mock_settings.RESOURCE_SYNC_INTERVAL_SECONDS = 30
+    apply_resource_sync_interval(mock_settings)
     assert (
-        mock_settings.DISPATCHERD_SCHEDULE_TASKS[task_func]["schedule"] == 900
+        mock_settings.DISPATCHERD_SCHEDULE_TASKS[RESOURCE_SYNC_TASK][
+            "schedule"
+        ]
+        == 30
     )
+
+
+def test_apply_resource_sync_interval_noop_without_task(mock_settings):
+    apply_resource_sync_interval(mock_settings)
+    assert RESOURCE_SYNC_TASK not in mock_settings.DISPATCHERD_SCHEDULE_TASKS
 
 
 def test_duplicated_worker_queue(mock_settings):
