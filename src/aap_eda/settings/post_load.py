@@ -386,15 +386,35 @@ def _get_default_pg_notify_dsn_server(settings: Dynaconf) -> str:
     )
 
 
+RESOURCE_SYNC_TASK = "aap_eda.tasks.shared_resources.resync_shared_resources"
+
+
+def apply_resource_sync_interval(settings: Dynaconf) -> None:
+    """Apply DAB RESOURCE_SYNC_INTERVAL_SECONDS; keep 900 if missing."""
+    tasks = settings.get("DISPATCHERD_SCHEDULE_TASKS")
+    if not tasks or RESOURCE_SYNC_TASK not in tasks:
+        return
+    entry = {"schedule": settings.get("RESOURCE_SYNC_INTERVAL_SECONDS", 900)}
+    tasks[RESOURCE_SYNC_TASK] = entry
+    # Worker settings may hold a copy after dynaconf update(); keep it in sync.
+    worker = settings.get("DISPATCHERD_DEFAULT_WORKER_SETTINGS") or {}
+    scheduled = (
+        (worker.get("producers") or {})
+        .get("ScheduledProducer", {})
+        .get("task_schedule")
+    )
+    if scheduled is not None and RESOURCE_SYNC_TASK in scheduled:
+        scheduled[RESOURCE_SYNC_TASK] = entry
+
+
 def _set_resource_server(settings: Dynaconf) -> None:
     if (
         settings.RESOURCE_SERVER["URL"]
         and settings.RESOURCE_SERVER["SECRET_KEY"]
     ):
-        # Add shared resource sync task to dispatcherd schedule
-        settings.DISPATCHERD_SCHEDULE_TASKS[
-            "aap_eda.tasks.shared_resources.resync_shared_resources"
-        ] = {"schedule": 900}
+        # Interval from RESOURCE_SYNC_INTERVAL_SECONDS (DAB).
+        settings.DISPATCHERD_SCHEDULE_TASKS[RESOURCE_SYNC_TASK] = {}
+        apply_resource_sync_interval(settings)
 
 
 def _enforce_optional_str_type(settings: Dynaconf, key: str, value) -> None:

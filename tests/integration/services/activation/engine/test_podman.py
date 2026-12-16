@@ -48,7 +48,6 @@ from aap_eda.services.activation.engine.podman import (
 from aap_eda.settings.default import (  # noqa: N811
     DYNACONF as orig_dynaconf_settings,
 )
-from aap_eda.utils.podman import parse_repository
 
 from .utils import InitData, get_ansible_rulebook_cmdline, get_request
 
@@ -304,10 +303,8 @@ def test_engine_start_with_credential(
 
     engine.start(request, log_handler)
 
-    image_repo, image_tag = parse_repository(request.image_url)
     engine.client.images.pull.assert_called_once_with(
-        repository=image_repo,
-        tag=image_tag,
+        request.image_url,
         tls_verify=bool(credential.ssl_verify),
         auth_config={
             "username": credential.username,
@@ -591,13 +588,8 @@ def test_engine_always_pull_policy_with_credential(
 
     engine.start(request, log_handler)
 
-    # Should pull image with credentials
-    from aap_eda.utils.podman import parse_repository
-
-    image_repo, image_tag = parse_repository(request.image_url)
     engine.client.images.pull.assert_called_once_with(
-        repository=image_repo,
-        tag=image_tag,
+        request.image_url,
         tls_verify=bool(credential.ssl_verify),
         auth_config={
             "username": credential.username,
