@@ -16,4 +16,4 @@ permissions:
 
 jobs:
   comment:
-    uses: ansible/actions/.github/workflows/openapi-post-changelog-comment.yml@stable
+    uses: ansible/actions/.github/workflows/openapi-post-changelog-comment.yml@api-contract-stable
