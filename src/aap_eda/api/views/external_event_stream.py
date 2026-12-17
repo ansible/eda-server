@@ -230,19 +230,19 @@ class ExternalEventStreamViewSet(viewsets.GenericViewSet):
 
     @staticmethod
     def _parse_required_claims(value: Any) -> dict:
-        """Parse the optional required_claims credential input.
+        """Parse the required_claims credential input.
 
         Input is validated when the credential is saved, but fail closed
-        if a stored value is somehow unparseable, since ignoring it would
-        silently skip claim validation.
+        if a stored value is somehow missing, empty or unparseable, since
+        ignoring it would silently skip claim validation.
         """
-        if not value:
-            return {}
-        try:
-            claims = yaml.safe_load(value)
-        except yaml.YAMLError:
-            claims = None
-        if not isinstance(claims, dict):
+        claims = None
+        if value:
+            try:
+                claims = yaml.safe_load(value)
+            except yaml.YAMLError:
+                pass
+        if not isinstance(claims, dict) or not claims:
             message = "Invalid required claims configuration"
             logger.error(message)
             raise AuthenticationFailed(message)
@@ -282,6 +282,13 @@ class ExternalEventStreamViewSet(viewsets.GenericViewSet):
                 obj = Oauth2JwtAuthentication(
                     jwks_url=inputs["jwks_url"],
                     audience=inputs["audience"],
+                    access_token=request.headers[inputs["http_header_key"]],
+                )
+                obj.authenticate()
+            elif inputs["auth_type"] == EventStreamAuthType.OAUTH2JWTCLAIMS:
+                obj = Oauth2JwtAuthentication(
+                    jwks_url=inputs["jwks_url"],
+                    audience=inputs.get("audience", ""),
                     access_token=request.headers[inputs["http_header_key"]],
                     required_claims=self._parse_required_claims(
                         inputs.get("required_claims")

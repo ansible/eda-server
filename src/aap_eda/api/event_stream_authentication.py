@@ -213,10 +213,23 @@ class Oauth2JwtAuthentication(EventStreamAuthentication):
             _validate_required_claims(self.required_claims, claims)
 
 
-def _validate_required_claims(
-    required: dict, claims: dict, prefix: str = ""
-) -> None:
+def _validate_required_claims(required: dict, claims: dict) -> None:
     """Check that the decoded JWT claims satisfy the required claims.
+
+    Every required claim is checked and all failures are reported
+    together, so a sender can fix them all at once.
+    """
+    failures = _required_claim_failures(required, claims)
+    if failures:
+        message = "; ".join(failures)
+        logger.warning(message)
+        raise AuthenticationFailed(message)
+
+
+def _required_claim_failures(
+    required: dict, claims: dict, prefix: str = ""
+) -> list[str]:
+    """Return a message for each required claim the token fails.
 
     Matching rules:
       * Scalars must be equal.
@@ -226,22 +239,25 @@ def _validate_required_claims(
 
     Claim values are deliberately left out of error messages.
     """
+    failures = []
     for name, expected in required.items():
         path = f"{prefix}{name}"
         if not isinstance(claims, dict) or name not in claims:
-            _claim_failure(f"JWT is missing required claim '{path}'")
+            failures.append(f"JWT is missing required claim '{path}'")
+            continue
 
         actual = claims[name]
-        if isinstance(expected, dict):
-            if not isinstance(actual, dict):
-                _claim_failure(
-                    f"JWT claim '{path}' does not match the required value"
-                )
-            _validate_required_claims(expected, actual, f"{path}.")
-        elif not _claim_value_matches(expected, actual):
-            _claim_failure(
+        if isinstance(expected, dict) and isinstance(actual, dict):
+            failures.extend(
+                _required_claim_failures(expected, actual, f"{path}.")
+            )
+        elif isinstance(expected, dict) or not _claim_value_matches(
+            expected, actual
+        ):
+            failures.append(
                 f"JWT claim '{path}' does not match the required value"
             )
+    return failures
 
 
 def _claim_value_matches(expected, actual) -> bool:
@@ -280,11 +296,6 @@ def _strict_equal(expected, actual) -> bool:
             and all(map(_strict_equal, expected, actual))
         )
     return expected == actual
-
-
-def _claim_failure(message: str):
-    logger.warning(message)
-    raise AuthenticationFailed(message)
 
 
 @dataclass

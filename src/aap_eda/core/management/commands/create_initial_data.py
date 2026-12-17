@@ -605,14 +605,57 @@ EVENT_STREAM_OAUTH2_JWT_INPUTS = {
             ),
         },
         {
+            "id": "http_header_key",
+            "label": HTTP_HEADER_LABEL,
+            "type": "string",
+            "default": "Authorization",
+            "hidden": True,
+            "help_text": (
+                "The HTTP header for passing in the token usually this is "
+                "Authorization."
+            ),
+        },
+    ],
+    "required": ["auth_type", "jwks_url", "http_header_key"],
+}
+
+EVENT_STREAM_OAUTH2_JWT_CLAIMS_INPUTS = {
+    "fields": [
+        {
+            "id": "auth_type",
+            "label": AUTH_TYPE_LABEL,
+            "type": "string",
+            "default": "oauth2-jwt-claims",
+            "hidden": True,
+        },
+        {
+            "id": "jwks_url",
+            "label": "JWKS URL",
+            "type": "string",
+            "help_text": (
+                "JSON Web Key Sets URL to fetch public keys to validate "
+                "JWT token. Its usually "
+                "https://<your auth server>/.well-known/jwks.json"
+            ),
+        },
+        {
+            "id": "audience",
+            "label": "Audience",
+            "type": "string",
+            "help_text": (
+                "Audience from the JWT claims, if specified we will "
+                "validate the audience in the JWT claims."
+            ),
+        },
+        {
             "id": "required_claims",
             "label": "Required Claims",
             "type": "string",
             "format": "yaml_dict",
             "multiline": True,
             "help_text": (
-                "Additional claims that must be present in the JWT, in "
-                "JSON or YAML format. Scalar values must match exactly. "
+                "Claims that must be present in the JWT, in JSON or "
+                "YAML format. Scalar values must match exactly. "
                 "If the claim in the token is a list, it must contain the "
                 "required value (or all of the required values, if a list "
                 "is given). Nested objects are matched recursively. e.g. "
@@ -632,7 +675,12 @@ EVENT_STREAM_OAUTH2_JWT_INPUTS = {
             ),
         },
     ],
-    "required": ["auth_type", "jwks_url", "http_header_key"],
+    "required": [
+        "auth_type",
+        "jwks_url",
+        "required_claims",
+        "http_header_key",
+    ],
 }
 
 EVENT_STREAM_ECDSA_INPUTS = {
@@ -2155,8 +2203,23 @@ CREDENTIAL_TYPES = [
             "Credential for Event Streams that use OAuth2 with JWT. "
             "This needs a JWKS URL which will be used to fetch the "
             "public key and validate the incoming token. If an audience "
-            "is specified we will check the audience in the JWT claims. "
-            "Any required claims specified will also be validated."
+            "is specified we will check the audience in the JWT claims."
+        ),
+    },
+    {
+        "name": enums.EventStreamCredentialType.OAUTH2_JWT_CLAIMS,
+        "namespace": "event_stream",
+        "kind": "oauth2_jwt_claims",
+        "inputs": EVENT_STREAM_OAUTH2_JWT_CLAIMS_INPUTS,
+        "injectors": {},
+        "managed": True,
+        "description": (
+            "Credential for Event Streams that use OAuth2 with JWT and "
+            "require specific claims in the token. This needs a JWKS URL "
+            "which will be used to fetch the public key and validate the "
+            "incoming token. If an audience is specified we will check "
+            "the audience in the JWT claims. The required claims are "
+            "always validated."
         ),
     },
     {

@@ -141,6 +141,95 @@ def test_required_claims_not_satisfied(required_claims, error):
         _authenticate(required_claims)
 
 
+@pytest.mark.parametrize(
+    ("required_claims", "expected"),
+    [
+        (
+            {
+                "iss": "https://idp.example.org",
+                "groups": ["eda", "eda-receivers"],
+            },
+            "JWT claim 'iss' does not match the required value; "
+            "JWT claim 'groups' does not match the required value",
+        ),
+        (
+            {
+                "tenant": "acme",
+                "sub": "sender-1",
+                "realm_access": {"roles": "root", "region": "us"},
+                "scope": {"write": True},
+            },
+            "JWT is missing required claim 'tenant'; "
+            "JWT claim 'realm_access.roles' does not match the required "
+            "value; "
+            "JWT is missing required claim 'realm_access.region'; "
+            "JWT claim 'scope' does not match the required value",
+        ),
+    ],
+)
+def test_required_claims_reports_every_failure(required_claims, expected):
+    with pytest.raises(AuthenticationFailed) as exc_info:
+        _authenticate(required_claims)
+    assert str(exc_info.value.detail) == expected
+
+
+INTEGER_CLAIMS = {
+    "tenant_id": 42,
+    "zero": 0,
+    "negative": -7,
+    "big": 2**53,
+    "org_ids": [100, 200, 300],
+    "limits": {"max_events": 1000},
+}
+
+
+@pytest.mark.parametrize(
+    "required_claims",
+    [
+        {"tenant_id": 42},
+        {"zero": 0},
+        {"negative": -7},
+        {"big": 2**53},
+        # list claim contains the required integer(s)
+        {"org_ids": 200},
+        {"org_ids": [300, 100]},
+        # single-item list against an integer claim
+        {"tenant_id": [42]},
+        {"limits": {"max_events": 1000}},
+        {"tenant_id": 42, "org_ids": [100], "limits": {"max_events": 1000}},
+    ],
+)
+def test_required_integer_claims_satisfied(required_claims):
+    _authenticate(required_claims, claims=INTEGER_CLAIMS)
+
+
+@pytest.mark.parametrize(
+    ("required_claims", "error"),
+    [
+        ({"tenant_id": 43}, "claim 'tenant_id' does not match"),
+        ({"negative": 7}, "claim 'negative' does not match"),
+        ({"big": 2**53 + 1}, "claim 'big' does not match"),
+        # integers are never coerced to or from strings
+        ({"tenant_id": "42"}, "claim 'tenant_id' does not match"),
+        # 0 and 1 must not match booleans
+        ({"zero": False}, "claim 'zero' does not match"),
+        ({"org_ids": 400}, "claim 'org_ids' does not match"),
+        ({"org_ids": [100, 400]}, "claim 'org_ids' does not match"),
+        ({"org_ids": "100"}, "claim 'org_ids' does not match"),
+        # a scalar integer claim can't satisfy several required values
+        ({"tenant_id": [42, 43]}, "claim 'tenant_id' does not match"),
+        (
+            {"limits": {"max_events": 999}},
+            "claim 'limits.max_events' does not match",
+        ),
+        ({"user_id": 1}, "missing required claim 'user_id'"),
+    ],
+)
+def test_required_integer_claims_not_satisfied(required_claims, error):
+    with pytest.raises(AuthenticationFailed, match=error):
+        _authenticate(required_claims, claims=INTEGER_CLAIMS)
+
+
 def test_required_claims_error_does_not_leak_values():
     with pytest.raises(AuthenticationFailed) as exc_info:
         _authenticate({"iss": "https://expected.example.com"})

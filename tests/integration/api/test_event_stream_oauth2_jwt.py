@@ -97,7 +97,6 @@ def test_post_event_stream_with_oauth2_jwt(
 @pytest.mark.parametrize(
     ("required_claims", "auth_status"),
     [
-        ("", status.HTTP_200_OK),
         ('{"iss": "https://idp.example.com"}', status.HTTP_200_OK),
         ("groups:\n  - eda-senders\n", status.HTTP_200_OK),
         ('{"iss": "https://evil.example.com"}', status.HTTP_403_FORBIDDEN),
@@ -106,7 +105,7 @@ def test_post_event_stream_with_oauth2_jwt(
     ],
 )
 @pytest.mark.django_db
-def test_post_event_stream_with_oauth2_jwt_required_claims(
+def test_post_event_stream_with_oauth2_jwt_claims(
     admin_client: APIClient,
     preseed_credential_types,
     required_claims,
@@ -114,14 +113,16 @@ def test_post_event_stream_with_oauth2_jwt_required_claims(
 ):
     header_key = "Authorization"
     inputs = {
-        "auth_type": "oauth2-jwt",
+        "auth_type": "oauth2-jwt-claims",
         "jwks_url": "https://my_as_server/.well-known/jwks.json",
         "audience": "",
         "required_claims": required_claims,
         "http_header_key": header_key,
     }
     obj = create_event_stream_credential(
-        admin_client, enums.EventStreamCredentialType.OAUTH2_JWT.value, inputs
+        admin_client,
+        enums.EventStreamCredentialType.OAUTH2_JWT_CLAIMS.value,
+        inputs,
     )
     event_stream = create_event_stream(
         admin_client,
@@ -161,22 +162,23 @@ def test_post_event_stream_with_oauth2_jwt_required_claims(
     [
         ("iss: [unclosed", "Must be in JSON or YAML format"),
         ("- eda-senders", "Must be in object format"),
+        ("", "Cannot be blank"),
     ],
 )
 @pytest.mark.django_db
-def test_create_oauth2_jwt_credential_with_invalid_required_claims(
+def test_create_oauth2_jwt_claims_credential_with_invalid_required_claims(
     admin_client: APIClient,
     preseed_credential_types,
     required_claims,
     error,
 ):
     credential_type = models.CredentialType.objects.get(
-        name=enums.EventStreamCredentialType.OAUTH2_JWT
+        name=enums.EventStreamCredentialType.OAUTH2_JWT_CLAIMS
     )
     data_in = {
         "name": "bad-claims",
         "inputs": {
-            "auth_type": "oauth2-jwt",
+            "auth_type": "oauth2-jwt-claims",
             "jwks_url": "https://my_as_server/.well-known/jwks.json",
             "required_claims": required_claims,
             "http_header_key": "Authorization",
@@ -194,8 +196,6 @@ def test_create_oauth2_jwt_credential_with_invalid_required_claims(
 @pytest.mark.parametrize(
     ("value", "expected"),
     [
-        (None, {}),
-        ("", {}),
         (
             '{"iss": "https://idp.example.com"}',
             {"iss": "https://idp.example.com"},
@@ -210,6 +210,9 @@ def test_parse_required_claims(value, expected):
 @pytest.mark.parametrize(
     "value",
     [
+        None,  # missing
+        "",  # empty
+        "{}",  # empty mapping
         "iss: [unclosed",  # not valid YAML
         "- eda-senders",  # valid YAML but not a mapping
         "just a string",
@@ -230,14 +233,16 @@ def test_post_event_stream_with_corrupt_stored_required_claims(
     """A stored value that bypassed save-time validation must reject."""
     header_key = "Authorization"
     inputs = {
-        "auth_type": "oauth2-jwt",
+        "auth_type": "oauth2-jwt-claims",
         "jwks_url": "https://my_as_server/.well-known/jwks.json",
         "audience": "",
         "required_claims": '{"iss": "https://idp.example.com"}',
         "http_header_key": header_key,
     }
     obj = create_event_stream_credential(
-        admin_client, enums.EventStreamCredentialType.OAUTH2_JWT.value, inputs
+        admin_client,
+        enums.EventStreamCredentialType.OAUTH2_JWT_CLAIMS.value,
+        inputs,
     )
     event_stream = create_event_stream(
         admin_client,
@@ -290,16 +295,16 @@ def test_post_event_stream_with_corrupt_stored_required_claims(
     ],
 )
 @pytest.mark.django_db
-def test_post_event_stream_legacy_credential_with_signed_jwt(
+def test_post_event_stream_oauth2_jwt_with_signed_jwt(
     admin_client: APIClient,
     preseed_credential_types,
     token_signer,
     auth_status,
 ):
-    """Credentials saved before required_claims existed keep working.
+    """The OAuth2 JWT type is unchanged and does not check claims.
 
-    Their stored inputs have no required_claims key at all. A real RS256
-    token is verified against a JWKS; only the JWKS fetch is stubbed.
+    A real RS256 token is verified against a JWKS; only the JWKS fetch
+    is stubbed.
     """
     header_key = "Authorization"
     inputs = {
@@ -314,20 +319,13 @@ def test_post_event_stream_legacy_credential_with_signed_jwt(
     event_stream = create_event_stream(
         admin_client,
         {
-            "name": "test-es-legacy",
+            "name": "test-es-signed",
             "eda_credential_id": obj["id"],
             "event_stream_type": obj["credential_type"]["kind"],
             "organization_id": get_default_test_org().id,
             "test_mode": True,
         },
     )
-
-    # Rewrite stored inputs exactly as a pre-upgrade install has them
-    credential = models.EdaCredential.objects.get(pk=obj["id"])
-    credential.inputs = inputs_to_store(inputs)
-    credential.save(update_fields=["inputs"])
-    credential.refresh_from_db()
-    assert "required_claims" not in credential.inputs.get_secret_value()
 
     trusted_key = rsa.generate_private_key(
         public_exponent=65537, key_size=2048
