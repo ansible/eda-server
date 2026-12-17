@@ -14,12 +14,15 @@
 
 import logging
 import re
+from contextlib import ExitStack
 from uuid import uuid4
 
 from ansible_base.lib.utils.db import advisory_lock
 from dispatcherd.publish import submit_task
 from django.conf import settings
 from django.core.management import call_command
+from django.db import connection
+from psycopg import pq
 
 from aap_eda import utils
 from aap_eda.core.utils.delete_log_util import LogPurgeError
@@ -37,6 +40,7 @@ def submit_log_purge(
     retention_duration: str | None = None,
     audit_trail: bool = True,
     activation_ids: list[int] | None = None,
+    activation_instance_ids: list[int] | None = None,
     purge_all_logs: bool = False,
 ) -> str:
     """Submit a fixed-purpose log purge task."""
@@ -47,6 +51,8 @@ def submit_log_purge(
         command_options["retention_duration"] = retention_duration
     if activation_ids is not None:
         command_options["activation-ids"] = activation_ids
+    if activation_instance_ids is not None:
+        command_options["activation-instance-ids"] = activation_instance_ids
     if purge_all_logs:
         command_options["purge-all-logs"] = True
 
@@ -82,12 +88,61 @@ def aap_eda_manage_commands(
     return str(job_data["uuid"])
 
 
+def _cancel_interrupted_lock_wait(job_id: str, command: str) -> None:
+    """Cancel a pg_advisory_lock call left running by an interruption.
+
+    A dispatcherd cancel/timeout signal interrupts the blocking call
+    client-side only; cancel it server-side so an orphaned session is
+    never granted the lock. Cleanup errors are logged, never raised, so
+    they cannot replace the original exception.
+    """
+    pg_conn = connection.connection
+    if (
+        pg_conn is None
+        or pg_conn.info.transaction_status != pq.TransactionStatus.ACTIVE
+    ):
+        return
+    try:
+        pg_conn.cancel_safe()
+    except Exception:
+        logger.warning(
+            "Failed to cancel lock wait job_id=%s command=%s",
+            job_id,
+            command,
+            exc_info=True,
+        )
+    try:
+        connection.close()
+    except Exception:
+        logger.warning(
+            "Failed to close connection after lock wait "
+            "job_id=%s command=%s",
+            job_id,
+            command,
+            exc_info=True,
+        )
+
+
 def _aap_eda_manage(job_id: str, command: str, command_options: dict) -> dict:
     """Run a management command under an advisory lock."""
     logger.info(
         "Management command started job_id=%s command=%s", job_id, command
     )
-    with advisory_lock(command, wait=False) as acquired:
+    # an accepted purge must run: skipping after the API returned 202
+    # would silently drop the user's request
+    wait = command == "purge_log_records"
+    with ExitStack() as stack:
+        try:
+            acquired = stack.enter_context(advisory_lock(command, wait=wait))
+        except BaseException:
+            _cancel_interrupted_lock_wait(job_id, command)
+            logger.exception(
+                "Management command failed while waiting for lock "
+                "job_id=%s command=%s",
+                job_id,
+                command,
+            )
+            raise
         if not acquired:
             reason = f"another task holds the advisory lock for {command}"
             logger.warning(

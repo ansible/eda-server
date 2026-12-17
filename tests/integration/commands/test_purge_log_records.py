@@ -1192,8 +1192,6 @@ def test_purge_all_logs_with_retention_duration(default_activation_instances):
 @pytest.mark.parametrize(
     "conflicting_options",
     [
-        ("--activation-ids", "1"),
-        ("--activation-names", "example"),
         ("--audit-trail=false",),
     ],
 )
@@ -1400,3 +1398,219 @@ def test_purge_all_unattached_failure_raises_command_error_with_count(
 
     with pytest.raises(CommandError, match="failed after 1 committed rows"):
         call_command("purge_log_records", "--purge-all-logs")
+
+
+def _insert_unattached_log() -> int:
+    # the model forbids NULL; legacy databases still hold such rows
+    with connection.cursor() as cursor:
+        # flush deferred FK checks from fixtures so ALTER TABLE is allowed
+        cursor.execute("SET CONSTRAINTS ALL IMMEDIATE")
+        cursor.execute(
+            "ALTER TABLE core_rulebook_process_log "
+            "ALTER COLUMN activation_instance_id DROP NOT NULL"
+        )
+        cursor.execute(
+            "INSERT INTO core_rulebook_process_log "
+            "(activation_instance_id, log, log_timestamp) "
+            "VALUES (NULL, 'unattached', 1) RETURNING id"
+        )
+        return cursor.fetchone()[0]
+
+
+@pytest.mark.django_db
+def test_purge_all_logs_for_one_instance_keeps_everything_else(
+    prepare_log_records,
+):
+    activation = prepare_log_records[0]
+    target, sibling = models.RulebookProcess.objects.filter(
+        activation=activation
+    ).order_by("id")[:2]
+    unattached_id = _insert_unattached_log()
+    sibling_count = models.RulebookProcessLog.objects.filter(
+        activation_instance=sibling
+    ).count()
+    other_count = models.RulebookProcessLog.objects.filter(
+        activation_instance__activation=prepare_log_records[1]
+    ).count()
+    assert models.RulebookProcessLog.objects.filter(
+        activation_instance=target
+    ).exists()
+
+    output = delete_log_util.delete_logs_older_than(
+        None, activation_instance_ids=[target.id], purge_all_logs=True
+    )
+
+    assert output > 0
+    (marker,) = models.RulebookProcessLog.objects.filter(
+        activation_instance=target
+    )
+    assert marker.log.startswith(f"Purged {output} log record")
+    assert "globally" not in marker.log
+    assert (
+        models.RulebookProcessLog.objects.filter(
+            activation_instance=sibling
+        ).count()
+        == sibling_count
+    )
+    assert (
+        models.RulebookProcessLog.objects.filter(
+            activation_instance__activation=prepare_log_records[1]
+        ).count()
+        == other_count
+    )
+    assert models.RulebookProcessLog.objects.filter(pk=unattached_id).exists()
+
+
+@pytest.mark.django_db
+def test_purge_all_logs_for_one_activation_clears_all_its_instances(
+    prepare_log_records,
+):
+    selected, other = prepare_log_records[0], prepare_log_records[1]
+    instance_count = models.RulebookProcess.objects.filter(
+        activation=selected
+    ).count()
+    other_count = models.RulebookProcessLog.objects.filter(
+        activation_instance__activation=other
+    ).count()
+
+    delete_log_util.delete_logs_older_than(
+        None, activation_ids=[selected.id], purge_all_logs=True
+    )
+
+    remaining = models.RulebookProcessLog.objects.filter(
+        activation_instance__activation=selected
+    )
+    assert remaining.count() == instance_count
+    assert all(
+        log.startswith("Purged ")
+        for log in remaining.values_list("log", flat=True)
+    )
+    assert (
+        models.RulebookProcessLog.objects.filter(
+            activation_instance__activation=other
+        ).count()
+        == other_count
+    )
+
+
+@pytest.mark.django_db
+def test_activation_and_instance_selectors_form_union(prepare_log_records):
+    first, second = prepare_log_records[0], prepare_log_records[1]
+    second_instance, second_sibling = models.RulebookProcess.objects.filter(
+        activation=second
+    ).order_by("id")[:2]
+    sibling_logs = set(
+        models.RulebookProcessLog.objects.filter(
+            activation_instance=second_sibling
+        ).values_list("id", flat=True)
+    )
+    assert sibling_logs
+
+    delete_log_util.delete_logs_older_than(
+        None,
+        activation_ids=[first.id],
+        activation_instance_ids=[second_instance.id],
+        purge_all_logs=True,
+    )
+
+    assert (
+        not models.RulebookProcessLog.objects.filter(
+            activation_instance__activation=first
+        )
+        .exclude(log__startswith="Purged ")
+        .exists()
+    )
+    assert (
+        not models.RulebookProcessLog.objects.filter(
+            activation_instance=second_instance
+        )
+        .exclude(log__startswith="Purged ")
+        .exists()
+    )
+    # an instance selector must not widen to its whole activation
+    assert (
+        set(
+            models.RulebookProcessLog.objects.filter(
+                activation_instance=second_sibling
+            ).values_list("id", flat=True)
+        )
+        == sibling_logs
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("bad_ids", [[], [0], [-1], [True], [999999]])
+def test_invalid_instance_selector_never_deletes(
+    default_activation_instance, bad_ids
+):
+    log = models.RulebookProcessLog.objects.create(
+        activation_instance=default_activation_instance,
+        log="must remain",
+        log_timestamp=1,
+    )
+
+    with pytest.raises(ValueError, match="instance IDs"):
+        delete_log_util.delete_logs_older_than(
+            None, activation_instance_ids=bad_ids, purge_all_logs=True
+        )
+
+    assert models.RulebookProcessLog.objects.filter(pk=log.pk).exists()
+
+
+@pytest.mark.django_db
+def test_cli_purge_all_logs_for_instance_skips_unattached_logs(
+    prepare_log_records,
+):
+    target = (
+        models.RulebookProcess.objects.filter(
+            activation=prepare_log_records[0]
+        )
+        .order_by("id")
+        .first()
+    )
+    unattached_id = _insert_unattached_log()
+
+    output = call_command(
+        "purge_log_records",
+        "--purge-all-logs",
+        "--activation-instance-ids",
+        str(target.id),
+    )
+
+    assert "for selected activation instances at all timestamps" in output
+    assert "globally" not in output
+    assert models.RulebookProcessLog.objects.filter(pk=unattached_id).exists()
+    assert (
+        not models.RulebookProcessLog.objects.filter(
+            activation_instance=target
+        )
+        .exclude(log__startswith="Purged ")
+        .exists()
+    )
+
+
+@pytest.mark.django_db
+def test_cli_instance_selector_with_cutoff(prepare_log_records):
+    target = (
+        models.RulebookProcess.objects.filter(
+            activation=prepare_log_records[0]
+        )
+        .order_by("id")
+        .first()
+    )
+    cutoff = (timezone.now() - timedelta(days=5)).strftime("%Y-%m-%d")
+
+    output = call_command(
+        "purge_log_records",
+        "--activation-instance-ids",
+        str(target.id),
+        "--date",
+        cutoff,
+    )
+
+    assert output.startswith("Purged ")
+    assert int(output.split()[1]) > 0
+    assert "for selected activation instances" in output
+    assert set(
+        _audit_markers().values_list("activation_instance_id", flat=True)
+    ) == {target.id}
