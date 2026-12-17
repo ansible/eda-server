@@ -347,8 +347,7 @@ Runtime endpoints (default prefix `api/eda`):
 
 Offline export (no server needed):
 ```bash
-python src/aap_eda/manage.py spectacular --file openapi.yaml
-python src/aap_eda/manage.py spectacular --file openapi.json
+poetry run python3 scripts/check_openapi_compliance.py --generate
 ```
 
 Check schema version at runtime:

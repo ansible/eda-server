@@ -13,7 +13,7 @@ from channels.db import database_sync_to_async
 from channels.testing import WebsocketCommunicator
 from django.core.exceptions import ObjectDoesNotExist
 from django.utils import timezone
-from pydantic.error_wrappers import ValidationError
+from pydantic import ValidationError
 
 from aap_eda.core import enums, models
 from aap_eda.core.models.activation import ActivationStatus
@@ -63,19 +63,23 @@ def eda_caplog(caplog_factory):
     return caplog_factory(logger)
 
 
-@pytest.fixture
 @pytest.mark.django_db(transaction=True)
 async def test_handle_workers_without_credentials(
     ws_communicator: WebsocketCommunicator,
     default_organization: models.Organization,
+    preseed_credential_types,
 ):
     rulebook_process_with_extra_var = await _prepare_db_data(
         default_organization
     )
     rulebook_process_without_extra_var = (
-        await _prepare_activation_instance_without_extra_var()
+        await _prepare_activation_instance_without_extra_var(
+            default_organization
+        )
     )
-    rulebook_process_no_token = await _prepare_activation_instance_no_token()
+    rulebook_process_no_token = await _prepare_activation_instance_no_token(
+        default_organization
+    )
 
     payload = {
         "type": "Worker",
@@ -404,9 +408,13 @@ async def test_handle_actions_with_empty_job_uuid(
         pass
 
 
+@pytest.mark.parametrize(
+    "action_name", ["run_job_template", "run_workflow_template"]
+)
 @pytest.mark.django_db(transaction=True)
 async def test_handle_actions(
     default_organization: models.Organization,
+    action_name: str,
 ):
     rulebook_process_id = await _prepare_db_data(default_organization)
     job_instance = await _prepare_job_instance()
@@ -425,6 +433,7 @@ async def test_handle_actions(
         DUMMY_UUID,
         "2023-03-29T15:00:17.260803Z",
         _matching_events(),
+        action_name=action_name,
     )
     await ws_communicator.send_json_to(payload)
     await ws_communicator.wait()
@@ -1298,7 +1307,7 @@ def create_action_payload(
     action_status="successful",
     action_name="run_playbook",
     action_url="https://www.example.com/",
-    controller_job_id="55",
+    controller_job_id=55,
 ):
     return {
         "type": "Action",

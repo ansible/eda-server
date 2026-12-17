@@ -13,9 +13,11 @@
 #  limitations under the License.
 
 import os
+from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 import pytest
+from freezegun import freeze_time
 from kubernetes import client as k8sclient
 from kubernetes.client.rest import ApiException
 from kubernetes.config.config_exception import ConfigException
@@ -1632,3 +1634,100 @@ def test_start_uses_make_job_name(
     proc_id = init_kubernetes_data.activation_instance.id
     expected_name = f"activation-job-{act_id}-{proc_id}"
     assert engine.job_name == expected_name
+
+
+@pytest.fixture
+def mock_db_log_handler():
+    # update_logs calls DBLogger.clear_log_write_from, which LogHandler lacks
+    return mock.MagicMock(spec=DBLogger)
+
+
+UPDATE_LOGS_NOW = datetime(2026, 6, 25, 12, 0, 0, tzinfo=timezone.utc)
+
+
+def _k8s_log_line(dt: datetime, content: str) -> str:
+    return f"{dt.strftime('%Y-%m-%dT%H:%M:%S.%fZ')} {content}"
+
+
+def _run_update_logs(engine, log_handler, log_at, log=""):
+    log_handler.get_log_read_at.return_value = log_at
+    engine.client.core_api.read_namespaced_pod_log.return_value = log
+    with (
+        mock.patch.object(
+            engine, "_get_job_pod", mock.Mock(return_value=get_pod("Running"))
+        ),
+        freeze_time(UPDATE_LOGS_NOW),
+    ):
+        engine.update_logs("job_name", log_handler)
+    return engine.client.core_api.read_namespaced_pod_log.call_args.kwargs
+
+
+@pytest.mark.django_db
+def test_update_logs_first_poll_reads_whole_log(
+    kubernetes_engine, mock_db_log_handler
+):
+    kwargs = _run_update_logs(kubernetes_engine, mock_db_log_handler, None)
+
+    assert kwargs == {
+        "name": "job_name",
+        "namespace": "aap-eda",
+        "timestamps": True,
+    }
+    mock_db_log_handler.clear_log_write_from.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "gap",
+    [
+        pytest.param(timedelta(seconds=30), id="seconds"),
+        pytest.param(timedelta(days=1, minutes=5), id="one_day_five_min"),
+        pytest.param(timedelta(days=3, hours=2), id="multi_day"),
+    ],
+)
+@pytest.mark.django_db
+def test_update_logs_since_seconds_covers_whole_gap(
+    kubernetes_engine, mock_db_log_handler, gap
+):
+    log_at = UPDATE_LOGS_NOW - gap
+
+    kwargs = _run_update_logs(kubernetes_engine, mock_db_log_handler, log_at)
+
+    # one extra second; the overlapped lines are dropped by update_logs
+    assert kwargs["since_seconds"] == int(gap.total_seconds()) + 1
+    mock_db_log_handler.clear_log_write_from.assert_called_once_with(
+        int(log_at.timestamp())
+    )
+
+
+@pytest.mark.django_db
+def test_update_logs_skips_lines_older_than_log_read_at(
+    kubernetes_engine, mock_db_log_handler
+):
+    log_at = UPDATE_LOGS_NOW - timedelta(seconds=10)
+    newest = UPDATE_LOGS_NOW - timedelta(seconds=5)
+    log = "\n".join(
+        [
+            _k8s_log_line(log_at - timedelta(seconds=1), "already stored"),
+            _k8s_log_line(log_at, "same second"),
+            _k8s_log_line(newest, "new line"),
+        ]
+    )
+
+    _run_update_logs(kubernetes_engine, mock_db_log_handler, log_at, log)
+
+    assert mock_db_log_handler.write.call_args_list == [
+        mock.call(
+            lines="same second",
+            flush=False,
+            timestamp=False,
+            log_timestamp=int(log_at.timestamp()),
+        ),
+        mock.call(
+            lines="new line",
+            flush=False,
+            timestamp=False,
+            log_timestamp=int(newest.timestamp()),
+        ),
+    ]
+    mock_db_log_handler.flush.assert_called_once()
+    mock_db_log_handler.set_log_read_at.assert_called_once_with(newest)

@@ -267,17 +267,17 @@ class AnsibleRulebookConsumer(AsyncWebsocketConsumer):
             data: The message data
         """
         if msg_type == MessageType.WORKER:
-            await self.handle_workers(WorkerMessage.parse_obj(data))
+            await self.handle_workers(WorkerMessage.model_validate(data))
         elif msg_type == MessageType.JOB:
-            await self.handle_jobs(JobMessage.parse_obj(data))
+            await self.handle_jobs(JobMessage.model_validate(data))
         elif msg_type == MessageType.ANSIBLE_EVENT:
-            await self.handle_events(AnsibleEventMessage.parse_obj(data))
+            await self.handle_events(AnsibleEventMessage.model_validate(data))
         elif msg_type == MessageType.ACTION:
-            await self.handle_actions(ActionMessage.parse_obj(data))
+            await self.handle_actions(ActionMessage.model_validate(data))
         elif msg_type == MessageType.SHUTDOWN:
             logger.info("Websocket connection is closed.")
         elif msg_type == MessageType.SESSION_STATS:
-            await self.handle_heartbeat(HeartbeatMessage.parse_obj(data))
+            await self.handle_heartbeat(HeartbeatMessage.model_validate(data))
         else:
             logger.warning(f"Unsupported message received: {data}")
 
@@ -336,13 +336,13 @@ class AnsibleRulebookConsumer(AsyncWebsocketConsumer):
             extra_var_message = ExtraVars(
                 data=base64.b64encode(extra_var.encode()).decode()
             )
-            await self.send(text_data=extra_var_message.json())
+            await self.send(text_data=extra_var_message.model_dump_json())
 
-        await self.send(text_data=rulebook_message.json())
+        await self.send(text_data=rulebook_message.model_dump_json())
 
         controller_info = await self.get_controller_info(activation)
         if controller_info:
-            await self.send(text_data=controller_info.json())
+            await self.send(text_data=controller_info.model_dump_json())
 
         rule_engine_credential = await self.get_rule_engine_credential(
             activation
@@ -353,13 +353,13 @@ class AnsibleRulebookConsumer(AsyncWebsocketConsumer):
         eda_vault_data = await self.get_eda_system_vault_passwords(activation)
         if eda_vault_data:
             vault_collection = VaultCollection(data=eda_vault_data)
-            await self.send(text_data=vault_collection.json())
+            await self.send(text_data=vault_collection.model_dump_json())
 
         file_contents = await self.get_file_contents_from_credentials(
             activation, additional_credentials
         )
         for file_content in file_contents:
-            await self.send(text_data=file_content.json())
+            await self.send(text_data=file_content.model_dump_json())
 
         env_var = await self.get_env_vars_from_credentials(
             activation, additional_credentials
@@ -368,9 +368,9 @@ class AnsibleRulebookConsumer(AsyncWebsocketConsumer):
             env_var_message = EnvVars(
                 data=base64.b64encode(env_var.encode()).decode()
             )
-            await self.send(text_data=env_var_message.json())
+            await self.send(text_data=env_var_message.model_dump_json())
 
-        await self.send(text_data=EndOfResponse().json())
+        await self.send(text_data=EndOfResponse().model_dump_json())
         # TODO: add broadcasting later by channel groups
 
     async def handle_jobs(self, message: JobMessage):
@@ -641,7 +641,7 @@ class AnsibleRulebookConsumer(AsyncWebsocketConsumer):
             return ControllerInfo(
                 url=settings.EDA_CONTROLLER_URL,
                 token=awx_token,
-                ssl_verify=settings.EDA_CONTROLLER_SSL_VERIFY,
+                ssl_verify=str(settings.EDA_CONTROLLER_SSL_VERIFY),
             )
         return None
 

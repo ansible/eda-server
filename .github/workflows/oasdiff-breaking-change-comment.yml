@@ -1,0 +1,19 @@
+---
+# Companion workflow: posts oasdiff breaking change results as PR comments.
+# Uses workflow_run trigger (fork-safe pattern).
+# Jira: AAP-86437
+name: "API: Breaking Change Comment"
+
+on:
+  workflow_run:
+    workflows: ["API: Breaking Change Detection"]
+    types:
+      - completed
+
+permissions:
+  pull-requests: write
+  actions: read
+
+jobs:
+  comment:
+    uses: ansible/actions/.github/workflows/oasdiff-post-breaking-change-comment.yml@646c67eb5b34eeaa83432ae45691943de3eef09e

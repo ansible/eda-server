@@ -21,7 +21,11 @@ from ansible_base.lib.dynamic_config import (
     load_standard_settings_files,
 )
 
-from .post_load import apply_resource_server_auth, post_loading
+from .post_load import (
+    apply_resource_server_auth,
+    apply_resource_sync_interval,
+    post_loading,
+)
 
 EDA_SETTINGS_FILE = os.environ.get(
     "EDA_SETTINGS_FILE", "/etc/eda/settings.yaml"
@@ -51,5 +55,7 @@ DYNACONF.load_file("core.py")  # load internal non-overwritable settings
 post_loading(DYNACONF)
 apply_resource_server_auth(DYNACONF)
 load_dab_settings(DYNACONF)
+# post_loading runs before DAB defaults; refresh so the schedule sees them.
+apply_resource_sync_interval(DYNACONF)
 
 export(__name__, DYNACONF)  # export back to django.conf.settings

@@ -25,7 +25,6 @@ from podman.errors.exceptions import APIError, NotFound
 
 from aap_eda.core.enums import ActivationStatus, ImagePullPolicy
 from aap_eda.utils import str_to_bool
-from aap_eda.utils.podman import parse_repository
 
 from . import exceptions, messages
 from .common import (
@@ -405,12 +404,7 @@ class Engine(ContainerEngine):
                     "username": request.credential.username,
                     "password": request.credential.secret,
                 }
-
-            image_repository, image_tag = parse_repository(request.image_url)
-
-            image = self.client.images.pull(
-                repository=image_repository, tag=image_tag, **kwargs
-            )
+            image = self.client.images.pull(request.image_url, **kwargs)
 
             LOGGER.info("Downloaded image")
             return image

@@ -19,6 +19,7 @@ import pytest
 from rest_framework import status
 from rest_framework.test import APIClient
 
+from aap_eda.api.pagination import LogPagination
 from aap_eda.core import enums, models
 from aap_eda.core.utils.delete_log_util import delete_logs_older_than
 from aap_eda.utils.log_sanitizer import REDACTED_STRING
@@ -253,6 +254,105 @@ def test_activation_instance_logs_redact_sensitive_data(
     log_entry = response.data["results"][-1]
     assert "super-secret-value" not in log_entry["log"]
     assert REDACTED_STRING in log_entry["log"]
+
+
+SMALL_LOG_PAGE_SIZE = 3
+
+
+@pytest.fixture
+def small_log_page_size(monkeypatch: pytest.MonkeyPatch) -> int:
+    """Shrink the logs cap so paging tests need only a few rows."""
+    # DRF builds a new paginator per request, so patch the class.
+    monkeypatch.setattr(LogPagination, "max_page_size", SMALL_LOG_PAGE_SIZE)
+    return SMALL_LOG_PAGE_SIZE
+
+
+def _create_logs(
+    instance: models.RulebookProcess, count: int
+) -> List[models.RulebookProcessLog]:
+    """Create logs whose (log_timestamp, id) order differs from id order."""
+    models.RulebookProcessLog.objects.filter(
+        activation_instance=instance
+    ).delete()
+    return models.RulebookProcessLog.objects.bulk_create(
+        models.RulebookProcessLog(
+            activation_instance=instance,
+            log=f"log-{i}",
+            # Descending, with ties, so the id tie-breaker matters.
+            log_timestamp=(count - i) // 2,
+        )
+        for i in range(count)
+    )
+
+
+def test_log_pagination_max_page_size():
+    assert LogPagination.max_page_size == 5000
+
+
+@pytest.mark.django_db
+def test_list_logs_caps_page_size(
+    default_activation_instances: List[models.RulebookProcess],
+    admin_client: APIClient,
+    small_log_page_size: int,
+):
+    instance = default_activation_instances[0]
+    _create_logs(instance, small_log_page_size + 2)
+
+    response = admin_client.get(
+        f"{api_url_v1}/activation-instances/{instance.id}/logs/"
+        "?page_size=999999"
+    )
+
+    assert response.status_code == status.HTTP_200_OK
+    assert len(response.data["results"]) == small_log_page_size
+    assert response.data["page_size"] == small_log_page_size
+    assert response.data["count"] == small_log_page_size + 2
+    assert response.data["next"] is not None
+
+
+@pytest.mark.django_db
+def test_list_logs_next_links_return_every_row_once_in_order(
+    default_activation_instances: List[models.RulebookProcess],
+    admin_client: APIClient,
+    small_log_page_size: int,
+):
+    instance = default_activation_instances[0]
+    logs = _create_logs(instance, small_log_page_size + 2)
+    expected_ids = [
+        log.id
+        for log in sorted(logs, key=lambda log: (log.log_timestamp, log.id))
+    ]
+
+    url = (
+        f"{api_url_v1}/activation-instances/{instance.id}/logs/"
+        "?page_size=999999"
+    )
+    seen_ids = []
+    pages = 0
+    while url:
+        response = admin_client.get(url)
+        assert response.status_code == status.HTTP_200_OK
+        seen_ids.extend(entry["id"] for entry in response.data["results"])
+        url = response.data["next"]
+        pages += 1
+
+    assert pages == 2
+    assert seen_ids == expected_ids
+
+
+@pytest.mark.django_db
+def test_list_activation_instances_page_size_not_capped(
+    default_activation_instances: List[models.RulebookProcess],
+    admin_client: APIClient,
+):
+    # The logs cap must not leak into DefaultPagination.
+    page_size = LogPagination.max_page_size + 1
+    response = admin_client.get(
+        f"{api_url_v1}/activation-instances/?page_size={page_size}"
+    )
+
+    assert response.status_code == status.HTTP_200_OK
+    assert response.data["page_size"] == page_size
 
 
 def assert_activation_instance_data(

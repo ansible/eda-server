@@ -310,7 +310,9 @@ class Engine(ContainerEngine):
 
                 # 'since_seconds' can only accept integer of seconds
                 # read an extra second, the overlapped will be removed
-                log_args["since_seconds"] = (current_dt - log_at).seconds + 1
+                log_args["since_seconds"] = (
+                    int((current_dt - log_at).total_seconds()) + 1
+                )
                 log_handler.clear_log_write_from(int(log_at.timestamp()))
 
             log = self._call_k8s_api(

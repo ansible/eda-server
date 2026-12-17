@@ -137,7 +137,7 @@ class WorkerUnavailable(APIException):
         "Workers are currently unavailable. Please try again later."
     )
 
-    def __init__(self, detail=None, code=None, worker_type=None):
+    def __init__(self, detail=None, code=None, worker_type=None):  # noqa: B042
         if detail is None and worker_type:
             detail = (
                 f"{worker_type.title()} workers are currently unavailable. "

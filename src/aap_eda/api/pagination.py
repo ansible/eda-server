@@ -94,3 +94,8 @@ class DefaultPagination(pagination.PageNumberPagination):
                 "results": schema,
             },
         }
+
+
+class LogPagination(DefaultPagination):
+    # Caps rows per request so a large instance can't load all its log rows.
+    max_page_size = 5000
