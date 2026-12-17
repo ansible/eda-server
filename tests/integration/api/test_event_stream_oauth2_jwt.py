@@ -212,7 +212,7 @@ def test_parse_required_claims(value, expected):
     [
         None,  # missing
         "",  # empty
-        "{}",  # empty mapping
+        "{" + "}",  # empty mapping
         "iss: [unclosed",  # not valid YAML
         "- eda-senders",  # valid YAML but not a mapping
         "just a string",
