@@ -37,7 +37,17 @@ class LogHandler(ABC):
         lines: tp.Union[list[str], str],
         flush: bool = False,
         timestamp: bool = True,
+        log_timestamp: int = 0,
+        rulebook_output: bool = False,
     ) -> None:
+        pass
+
+    @abstractmethod
+    def clear_log_write_from(self, log_timestamp: int) -> int:
+        pass
+
+    @abstractmethod
+    def skip_stored_lines_from(self, log_timestamp: int) -> None:
         pass
 
     @abstractmethod

@@ -336,6 +336,7 @@ class Engine(ContainerEngine):
                     lines=content,
                     flush=False,
                     timestamp=False,
+                    rulebook_output=True,
                     log_timestamp=self._set_log_timestamp(timestamp),
                 )
 

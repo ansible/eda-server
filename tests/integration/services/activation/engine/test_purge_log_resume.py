@@ -14,7 +14,7 @@
 """Log collection keeps working after a log purge (AAP-104121)."""
 
 from collections import Counter
-from datetime import datetime, timedelta, timezone
+from functools import partial
 from unittest import mock
 
 import pytest
@@ -24,13 +24,13 @@ from aap_eda.core import models
 from aap_eda.core.utils import delete_log_util
 from aap_eda.core.utils.delete_log_util import delete_logs_older_than
 from aap_eda.services.activation.db_log_handler import DBLogger
-from aap_eda.services.activation.engine.kubernetes import Engine as K8sEngine
-from aap_eda.services.activation.engine.podman import Engine as PodmanEngine
+
+from .utils import LOG_BASE, LOG_ENGINES, log_time as _at
 
 # Container lines as (text, seconds after BASE). L1/L2 are stored by the
 # first poll (resume second BASE). L2b predates PURGE but shares its
 # second and is never polled before it. L3-L7 arrive after the purge.
-BASE = 1_800_000_000
+BASE = LOG_BASE
 LINES = [
     ("L1", 0.1),
     ("L2", 0.5),
@@ -47,74 +47,9 @@ PURGE = 1.05  # boundary past the resume second
 PURGE_IN_RESUME_SECOND = 0.7
 
 
-def _at(offset: float) -> datetime:
-    return datetime.fromtimestamp(BASE, timezone.utc) + timedelta(
-        seconds=offset
-    )
-
-
-def _visible(now: float) -> list[tuple[str, datetime]]:
-    return [(text, _at(off)) for text, off in LINES if off <= now]
-
-
-def _raw(text: str, ts: datetime) -> str:
-    return f"{ts.isoformat().replace('+00:00', 'Z')} {text}"
-
-
-class _Podman:
-    def __init__(self, activation_id: int):
-        self.engine = PodmanEngine(
-            _activation_id=str(activation_id), client=mock.Mock()
-        )
-        self.container = mock.Mock()
-        self.engine.client.containers.get.return_value = self.container
-
-    def poll(self, instance_id: int, now: float, during=None) -> None:
-        def logs(**kwargs):
-            if during:
-                during()
-            since = kwargs.get("since", 0)
-            return [
-                _raw(text, ts).encode()
-                for text, ts in _visible(now)
-                if int(ts.timestamp()) >= since
-            ]
-
-        self.container.logs.side_effect = logs
-        with freeze_time(_at(now)):
-            self.engine.update_logs("c", DBLogger(instance_id))
-
-
-class _K8s:
-    def __init__(self, activation_id: int):
-        with mock.patch("builtins.open", mock.mock_open(read_data="aap-eda")):
-            self.engine = K8sEngine(
-                activation_id=str(activation_id),
-                resource_prefix="activation",
-                client=mock.Mock(),
-            )
-        pod = mock.Mock()
-        pod.status.container_statuses = [mock.Mock()]
-        self.engine._get_job_pod = mock.Mock(return_value=pod)
-
-    def poll(self, instance_id: int, now: float, during=None) -> None:
-        def read_log(**kwargs):
-            if during:
-                during()
-            start = _at(now) - timedelta(
-                seconds=kwargs.get("since_seconds", 10**9)
-            )
-            return "\n".join(
-                _raw(text, ts) for text, ts in _visible(now) if ts >= start
-            )
-
-        read = self.engine.client.core_api.read_namespaced_pod_log
-        read.side_effect = read_log
-        with freeze_time(_at(now)):
-            self.engine.update_logs("job", DBLogger(instance_id))
-
-
-ENGINES = {"podman": _Podman, "k8s": _K8s}
+ENGINES = {
+    name: partial(cls, lines=LINES) for name, cls in LOG_ENGINES.items()
+}
 
 
 def _stored(instance: models.RulebookProcess) -> tuple[Counter, int]:

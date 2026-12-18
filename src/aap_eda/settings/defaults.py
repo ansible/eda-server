@@ -189,6 +189,10 @@ ACTIVATION_MAX_RESTARTS_ON_FAILURE: int = 5
 # ---------------------------------------------------------
 ANSIBLE_RULEBOOK_LOG_LEVEL: str = "error"
 ANSIBLE_RULEBOOK_FLUSH_AFTER: int = 100
+# Store DEBUG-only ansible-rulebook output (activations with log_level
+# debug) in the database. When off, those lines still go to the worker's
+# system log and stay in the container log until the container is removed.
+STORE_DEBUG_LOGS: bool = False
 
 # ---------------------------------------------------------
 # DJANGO ANSIBLE BASE JWT SETTINGS

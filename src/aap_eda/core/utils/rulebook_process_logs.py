@@ -71,3 +71,37 @@ def extract_datetime_and_message_from_log_entry(
         message = message[2:]
 
     return aware_dt, message
+
+
+# after the timestamp: ansible-rulebook Python logging and Drools JVM
+# DEBUG records
+_DEBUG_LEVEL = re.compile(r"\S+ - DEBUG - |\[[^\]]*\] DEBUG ")
+# shown at DEBUG verbosity unless --print-events, which EDA never passes
+_EVENT_BANNER = re.compile(r"^\*\* \S+ \S+ \[received event\] \*")
+_BANNER_END = re.compile(r"^\*+$")
+
+
+class DebugLineFilter:
+    """Tell which ansible-rulebook output lines are DEBUG-only.
+
+    Feed lines in order. An indented or blank line without a leading
+    timestamp continues the previous record, and a "received event"
+    block runs to its closing line of asterisks.
+    """
+
+    def __init__(self) -> None:
+        self._debug = False
+        self._in_event_block = False
+
+    def is_debug(self, line: str) -> bool:
+        if self._in_event_block:
+            self._in_event_block = not _BANNER_END.match(line)
+        elif _EVENT_BANNER.match(line):
+            self._in_event_block = self._debug = True
+        elif match := TIMESTAMP_PATTERNS.match(line):
+            self._debug = bool(_DEBUG_LEVEL.match(line, match.end()))
+        elif line and not line[0].isspace():
+            # unindented output without a timestamp, such as playbook
+            # stdout, does not continue the previous record
+            self._debug = False
+        return self._debug

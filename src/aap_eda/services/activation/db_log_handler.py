@@ -13,6 +13,7 @@
 #  limitations under the License.
 
 import logging
+from collections import Counter
 from datetime import datetime
 from typing import Optional, Union
 
@@ -22,6 +23,7 @@ from django.db.models import Q
 
 from aap_eda.core import models
 from aap_eda.core.utils.rulebook_process_logs import (
+    DebugLineFilter,
     extract_datetime_and_message_from_log_entry,
 )
 from aap_eda.services.activation.engine.common import LogHandler
@@ -38,6 +40,14 @@ class DBLogger(LogHandler):
         self.activation_instance_id = activation_instance_id
         self.line_count = 0
         self.activation_instance_log_buffer = []
+        # parallel to the buffer: True for DEBUG lines kept out of the DB
+        self.debug_flags = []
+        # container lines already stored for the resume second
+        self.skip_second = None
+        self.stored_in_skip_second = Counter()
+        self.debug_filter = (
+            None if settings.STORE_DEBUG_LOGS else DebugLineFilter()
+        )
         if str(settings.ANSIBLE_RULEBOOK_FLUSH_AFTER) == "end":
             self.incremental_flush = False
         else:
@@ -50,6 +60,7 @@ class DBLogger(LogHandler):
         flush: bool = False,
         timestamp: bool = True,
         log_timestamp: int = 0,
+        rulebook_output: bool = False,
     ) -> None:
         if self.incremental_flush and (
             (self.line_count % self.flush_after) == 0
@@ -63,9 +74,21 @@ class DBLogger(LogHandler):
         if not isinstance(lines, list):
             lines = [lines]
 
+        debug_filter = self.debug_filter if rulebook_output else None
         for line in lines:
+            debug = bool(debug_filter and debug_filter.is_debug(line))
             dt, message = extract_datetime_and_message_from_log_entry(line)
             message = sanitize_string(message)
+            if (
+                rulebook_output
+                and not debug
+                and log_timestamp == self.skip_second
+                and self.stored_in_skip_second[message] > 0
+            ):
+                self.stored_in_skip_second[message] -= 1
+                continue
+
+            self.debug_flags.append(debug)
 
             self.activation_instance_log_buffer.append(
                 models.RulebookProcessLog(
@@ -82,10 +105,15 @@ class DBLogger(LogHandler):
 
     def flush(self) -> None:
         try:
-            if self.activation_instance_log_buffer:
-                models.RulebookProcessLog.objects.bulk_create(
-                    self.activation_instance_log_buffer
+            stored = [
+                entry
+                for entry, debug in zip(
+                    self.activation_instance_log_buffer, self.debug_flags
                 )
+                if not debug
+            ]
+            if stored:
+                models.RulebookProcessLog.objects.bulk_create(stored)
         except IntegrityError:
             message = (
                 f"Instance id: {self.activation_instance_id} is not present."
@@ -93,6 +121,7 @@ class DBLogger(LogHandler):
             raise ContainerUpdateLogsError(message)
 
         self.activation_instance_log_buffer = []
+        self.debug_flags = []
 
     def get_log_read_at(self) -> Optional[datetime]:
         try:
@@ -120,11 +149,18 @@ class DBLogger(LogHandler):
             activation_instance_id=self.activation_instance_id,
         ).count()
 
-    def num_log_write_from(self, log_timestamp: int) -> int:
-        return models.RulebookProcessLog.objects.filter(
-            activation_instance_id=self.activation_instance_id,
-            log_timestamp=log_timestamp,
-        ).count()
+    def skip_stored_lines_from(self, log_timestamp: int) -> None:
+        """Skip container lines of this second that are already stored."""
+        self.skip_second = log_timestamp
+        try:
+            self.stored_in_skip_second = Counter(
+                models.RulebookProcessLog.objects.filter(
+                    activation_instance_id=self.activation_instance_id,
+                    log_timestamp=log_timestamp,
+                ).values_list("log", flat=True)
+            )
+        except IntegrityError as e:
+            raise ContainerUpdateLogsError(str(e))
 
     def clear_log_write_from(self, log_timestamp: int) -> int:
         try:
