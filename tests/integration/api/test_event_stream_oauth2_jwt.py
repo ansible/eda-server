@@ -163,6 +163,8 @@ def test_post_event_stream_with_oauth2_jwt_claims(
         ("iss: [unclosed", "Must be in JSON or YAML format"),
         ("- eda-senders", "Must be in object format"),
         ("", "Cannot be blank"),
+        ("{\n}", "At least one required claim must be specified"),
+        ("{ }", "At least one required claim must be specified"),
     ],
 )
 @pytest.mark.django_db

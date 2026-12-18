@@ -24,7 +24,10 @@ from rest_framework.exceptions import AuthenticationFailed
 
 from aap_eda.api.event_stream_authentication import Oauth2JwtAuthentication
 from aap_eda.api.views.external_event_stream import ExternalEventStreamViewSet
-from aap_eda.core.utils.credentials import _validate_yaml_dict
+from aap_eda.core.utils.credentials import (
+    _validate_required_claims_not_empty,
+    _validate_yaml_dict,
+)
 
 TOKEN_CLAIMS = {
     "iss": "https://idp.example.com",
@@ -253,6 +256,19 @@ def test_required_claims_error_does_not_leak_values():
 )
 def test_validate_yaml_dict(value, errors):
     assert _validate_yaml_dict(value) == errors
+
+
+@pytest.mark.parametrize(
+    ("value", "errors"),
+    [
+        ('{"iss": "https://idp.example.com"}', []),
+        ("iss: https://idp.example.com\n", []),
+        ("{ }", ["At least one required claim must be specified"]),
+        ("{\n}", ["At least one required claim must be specified"]),
+    ],
+)
+def test_validate_required_claims_not_empty(value, errors):
+    assert _validate_required_claims_not_empty(value) == errors
 
 
 def test_required_claims_defaults_to_none():

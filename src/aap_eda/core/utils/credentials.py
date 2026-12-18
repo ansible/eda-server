@@ -330,6 +330,19 @@ def _validate_field_format(
         if bool(subject_errors):
             errors["inputs.subject"] = subject_errors
 
+    # An empty required_claims mapping is a valid yaml_dict but would
+    # leave nothing to enforce, so it is rejected at runtime.
+    if (
+        credential_type.name
+        == enums.EventStreamCredentialType.OAUTH2_JWT_CLAIMS
+        and field == "required_claims"
+        and user_input
+        and display_field not in errors
+    ):
+        claims_errors = _validate_required_claims_not_empty(user_input)
+        if bool(claims_errors):
+            errors[display_field] = claims_errors
+
 
 def _check_format_errors(
     data, user_input, inputs, errors, display_field, schema
@@ -649,6 +662,17 @@ def _validate_yaml_dict(data: str) -> list[str]:
 
     if not isinstance(parsed, dict):
         return ["Must be in object format"]
+
+    return []
+
+
+def _validate_required_claims_not_empty(data: str) -> list[str]:
+    """Reject a required_claims mapping with no claims in it.
+
+    Assumes ``data`` already passed ``_validate_yaml_dict``.
+    """
+    if not yaml.safe_load(data):
+        return ["At least one required claim must be specified"]
 
     return []
 
