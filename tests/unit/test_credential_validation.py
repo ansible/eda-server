@@ -17,10 +17,12 @@ from unittest import mock
 import pytest
 
 from aap_eda.core import enums, models
+from aap_eda.core.utils.credential_plugins import PLUGIN_TYPES
 from aap_eda.core.utils.credentials import (
     PROTECTED_PASSPHRASE_ERROR,
     SUPPORTED_KEYS_IN_INJECTORS,
     add_default_values_to_user_inputs,
+    get_external_sms_skip_fields,
     validate_injectors,
     validate_inputs,
     validate_schema,
@@ -713,3 +715,332 @@ def test_add_default_values_to_user_inputs():
         "",
         False,
     ]
+
+
+AES_SCHEMA = {
+    "fields": [
+        {
+            "id": "primary_key",
+            "label": "Primary Key",
+            "type": "string",
+            "format": "aes_key",
+            "secret": True,
+        },
+        {
+            "id": "aes_salt",
+            "label": "Salt",
+            "type": "string",
+            "format": "aes_salt",
+            "secret": True,
+            "default": "",
+        },
+    ],
+}
+
+
+@pytest.mark.django_db
+def test_validate_inputs_aes_salt_auto_generated_without_value(
+    aap_credential_type,
+):
+    """The auto-managed aes_salt field is populated even though the
+    caller never supplies a value for it (user_input is None)."""
+    inputs = {"primary_key": "a-valid-secret-123"}
+    errors = validate_inputs(aap_credential_type, AES_SCHEMA, inputs)
+
+    assert errors == {}
+    assert inputs["aes_salt"] is not None
+    assert len(inputs["aes_salt"]) == 64
+    assert inputs["primary_key"] != "a-valid-secret-123"
+
+
+@pytest.mark.django_db
+def test_validate_inputs_aes_key_wrong_type_does_not_crash(
+    aap_credential_type,
+):
+    """A non-string value for an aes_key field must be reported as a
+    normal field error, not raise while trying to derive a key from it.
+    """
+    inputs = {"primary_key": 123}
+    errors = validate_inputs(aap_credential_type, AES_SCHEMA, inputs)
+
+    assert "inputs.primary_key" in errors
+    assert "boolean or string value" in errors["inputs.primary_key"][0]
+    # Salt bookkeeping still runs for the rest of the schema.
+    assert inputs["aes_salt"] is not None
+
+
+@pytest.mark.django_db
+def test_validate_inputs_with_skip_fields(aap_credential_type):
+    """Test skip_fields parameter skips validation for specified fields."""
+    schema = {
+        "fields": [
+            {
+                "id": "password",
+                "label": "Password",
+                "secret": True,
+            },
+            {
+                "id": "username",
+                "label": "Username",
+            },
+        ],
+        "required": ["password", "username"],
+    }
+
+    # Without skip_fields, empty password should error
+    errors = validate_inputs(
+        credential_type=aap_credential_type,
+        schema=schema,
+        inputs={"password": "", "username": "admin"},
+    )
+    assert "inputs.password" in errors
+    assert "Cannot be blank" in str(errors["inputs.password"])
+
+    # With skip_fields, password validation should be skipped
+    errors = validate_inputs(
+        credential_type=aap_credential_type,
+        schema=schema,
+        inputs={"password": "", "username": "admin"},
+        skip_fields={"password"},
+    )
+    assert "inputs.password" not in errors
+    assert errors == {}
+
+
+@pytest.mark.django_db
+def test_validate_inputs_with_skip_fields_pem_format(aap_credential_type):
+    """Test that skip_fields skips PEM format validation."""
+    schema = {
+        "fields": [
+            {
+                "id": "ssh_key",
+                "label": "SSH Key",
+                "format": "ssh_private_key",
+                "secret": True,
+            },
+            {
+                "id": "username",
+                "label": "Username",
+            },
+        ],
+        "required": ["ssh_key", "username"],
+    }
+
+    # Without skip_fields, invalid PEM should error
+    errors = validate_inputs(
+        credential_type=aap_credential_type,
+        schema=schema,
+        inputs={"ssh_key": "INVALID PEM DATA", "username": "admin"},
+    )
+    assert "inputs.ssh_key" in errors
+
+    # With skip_fields, invalid PEM should NOT error
+    errors = validate_inputs(
+        credential_type=aap_credential_type,
+        schema=schema,
+        inputs={"ssh_key": "INVALID PEM DATA", "username": "admin"},
+        skip_fields={"ssh_key"},
+    )
+    assert "inputs.ssh_key" not in errors
+    assert errors == {}
+
+
+@pytest.mark.django_db
+def test_validate_inputs_with_skip_fields_multiple(aap_credential_type):
+    """Test skipping validation for multiple fields."""
+    schema = {
+        "fields": [
+            {
+                "id": "field1",
+                "label": "Field 1",
+                "format": "ssh_private_key",
+            },
+            {
+                "id": "field2",
+                "label": "Field 2",
+                "format": "pem_certificate",
+            },
+            {
+                "id": "field3",
+                "label": "Field 3",
+            },
+        ],
+        "required": ["field1", "field2", "field3"],
+    }
+
+    # Skip field1 and field2, but not field3
+    errors = validate_inputs(
+        credential_type=aap_credential_type,
+        schema=schema,
+        inputs={
+            "field1": "INVALID",
+            "field2": "INVALID",
+            "field3": "",  # Should error
+        },
+        skip_fields={"field1", "field2"},
+    )
+
+    # Only field3 should have errors
+    assert "inputs.field1" not in errors
+    assert "inputs.field2" not in errors
+    assert "inputs.field3" in errors
+
+
+@pytest.mark.django_db
+def test_validate_inputs_skip_fields_with_valid_data(aap_credential_type):
+    """Test that skip_fields works when field has valid data."""
+    schema = {
+        "fields": [
+            {
+                "id": "password",
+                "label": "Password",
+                "secret": True,
+            },
+        ],
+        "required": ["password"],
+    }
+
+    # Field is in skip_fields but has valid data - should still skip
+    errors = validate_inputs(
+        credential_type=aap_credential_type,
+        schema=schema,
+        inputs={"password": "valid_password"},
+        skip_fields={"password"},
+    )
+    assert errors == {}
+
+
+@pytest.mark.parametrize("plugin_name", sorted(PLUGIN_TYPES.keys()))
+@pytest.mark.django_db
+def test_validate_inputs_external_sms_placeholder(
+    plugin_name, aap_credential_type
+):
+    """Test external SMS placeholder values trigger skip_fields behavior.
+
+    Every registered external SMS plugin name must be recognized by the
+    placeholder detection, so the ssh_key field is isolated into
+    skip_fields and its (otherwise invalid) PEM data is not validated.
+    """
+    schema = {
+        "fields": [
+            {
+                "id": "ssh_key",
+                "label": "SSH Key",
+                "format": "ssh_private_key",
+                "secret": True,
+            },
+            {
+                "id": "username",
+                "label": "Username",
+            },
+        ],
+        "required": ["ssh_key", "username"],
+    }
+
+    # External SMS placeholder should not validate as PEM
+    placeholder_value = f"Value is managed by {plugin_name}: Hashi..."
+    inputs = {"ssh_key": placeholder_value, "username": "admin"}
+    skip_fields = get_external_sms_skip_fields(inputs)
+
+    assert skip_fields == {"ssh_key"}
+
+    errors = validate_inputs(
+        credential_type=aap_credential_type,
+        schema=schema,
+        inputs=inputs,
+        skip_fields=skip_fields,
+    )
+
+    # Should not error on SSH key
+    assert "inputs.ssh_key" not in errors
+    assert errors == {}
+
+
+@pytest.mark.django_db
+def test_validate_inputs_external_sms_placeholder_unknown_plugin(
+    aap_credential_type,
+):
+    """Placeholders naming an unrecognized plugin are not skipped.
+
+    Only values matching "Value is managed by {plugin}: ..." for a
+    plugin registered in PLUGIN_TYPES should be isolated into
+    skip_fields. A similarly-formatted value naming an unknown plugin
+    must still be validated normally (and fail PEM validation here).
+    """
+    schema = {
+        "fields": [
+            {
+                "id": "ssh_key",
+                "label": "SSH Key",
+                "format": "ssh_private_key",
+                "secret": True,
+            },
+            {
+                "id": "username",
+                "label": "Username",
+            },
+        ],
+        "required": ["ssh_key", "username"],
+    }
+
+    placeholder_value = "Value is managed by not_a_real_plugin: Hashi..."
+    inputs = {"ssh_key": placeholder_value, "username": "admin"}
+    skip_fields = get_external_sms_skip_fields(inputs)
+
+    assert skip_fields == set()
+
+    errors = validate_inputs(
+        credential_type=aap_credential_type,
+        schema=schema,
+        inputs=inputs,
+        skip_fields=skip_fields,
+    )
+
+    assert "inputs.ssh_key" in errors
+
+
+@pytest.mark.parametrize("plugin_name", sorted(PLUGIN_TYPES.keys()))
+@pytest.mark.django_db
+def test_validate_inputs_mixed_placeholder_and_valid(
+    plugin_name, aap_credential_type
+):
+    """Test validation with mix of placeholder and valid data.
+
+    Only the field holding a recognized-plugin placeholder should be
+    isolated into skip_fields; the other field is validated normally.
+    """
+    schema = {
+        "fields": [
+            {
+                "id": "ssh_key",
+                "label": "SSH Key",
+                "format": "ssh_private_key",
+                "secret": True,
+            },
+            {
+                "id": "password",
+                "label": "Password",
+                "secret": True,
+            },
+        ],
+        "required": ["ssh_key", "password"],
+    }
+
+    # ssh_key is placeholder (skipped), password is empty (should error)
+    inputs = {
+        "ssh_key": f"Value is managed by {plugin_name}: Hashi",
+        "password": "",
+    }
+    skip_fields = get_external_sms_skip_fields(inputs)
+    assert skip_fields == {"ssh_key"}
+
+    errors = validate_inputs(
+        credential_type=aap_credential_type,
+        schema=schema,
+        inputs=inputs,
+        skip_fields=skip_fields,
+    )
+
+    # Only password should error
+    assert "inputs.ssh_key" not in errors
+    assert "inputs.password" in errors

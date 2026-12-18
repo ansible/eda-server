@@ -35,6 +35,7 @@ from rest_framework import serializers
 
 from aap_eda.api.constants import EDA_SERVER_VAULT_LABEL
 from aap_eda.core import enums
+from aap_eda.core.utils.credential_plugins import PLUGIN_TYPES
 from aap_eda.core.utils.crypto.base import SecretValue
 from aap_eda.core.utils.external_sms import get_external_secrets
 from aap_eda.core.utils.strings import _SANDBOXED_ENV
@@ -53,6 +54,7 @@ SUPPORTED_KEYS_IN_INJECTORS = {"env", "extra_vars", "file"}
 PROTECTED_PASSPHRASE_ERROR = (
     "The key is passphrase protected, please provide passphrase."
 )
+EXTERNAL_SMS_PLACEHOLDER_PREFIX = "Value is managed by"
 AES_SALT_ERROR = (
     "When using format aes_key you need another field "
     "with format aes_salt to store the salt"
@@ -130,14 +132,59 @@ def inputs_from_store(inputs: str) -> dict:
     return yaml.safe_load(inputs)
 
 
+def is_external_sms_placeholder(value: Any) -> bool:
+    """Check whether a value is an external SMS placeholder.
+
+    Placeholder format: "Value is managed by {plugin_type}: ...". Only
+    values naming a plugin type registered in PLUGIN_TYPES are
+    recognized. Fields holding one of these placeholders are populated
+    by CredentialInputSource at runtime and should be excluded from
+    content validation via the `skip_fields` argument of
+    `validate_inputs`.
+    """
+    return (
+        isinstance(value, str)
+        and value.startswith(EXTERNAL_SMS_PLACEHOLDER_PREFIX)
+        and any(
+            f"{EXTERNAL_SMS_PLACEHOLDER_PREFIX} {plugin}:" in value
+            for plugin in PLUGIN_TYPES.keys()
+        )
+    )
+
+
+def get_external_sms_skip_fields(inputs: dict) -> set[str]:
+    """Return the names of fields holding an external SMS placeholder.
+
+    These are the fields that should be passed as `skip_fields` to
+    `validate_inputs`, since their real values are populated by
+    CredentialInputSource at runtime and the placeholder currently
+    stored in `inputs` should not be validated as real content.
+    """
+    return {
+        field_name
+        for field_name, field_value in inputs.items()
+        if is_external_sms_placeholder(field_value)
+    }
+
+
 def validate_inputs(
     credential_type: "models.CredentialType",
     schema: dict,
     inputs: dict,
     section: str = "fields",
     old_inputs: Optional[dict] = None,
+    skip_fields: Optional[set[str]] = None,
 ) -> dict:
     """Validate user inputs against credential schema.
+
+    Args:
+        credential_type: The credential type being validated
+        schema: The credential schema
+        inputs: User input values to validate
+        section: Section to validate - "fields" or "metadata"
+        old_inputs: Previous input values for comparison (used in updates)
+        skip_fields: Set of field names to skip validation for
+            (e.g., fields populated by external SMS)
 
     Sample output:
     {
@@ -150,26 +197,13 @@ def validate_inputs(
     """
     if old_inputs is None:
         old_inputs = {}
+    if skip_fields is None:
+        skip_fields = set()
 
     errors = {}
-    required_fields = set(schema.get("required", []))
-
-    schema_fields = schema.get("fields", [])
-    schema_keys = {field["id"] for field in schema_fields}
-
-    metadata_fields = schema.get("metadata", [])
-    metadata_keys = {field["id"] for field in metadata_fields}
-
-    if section == "fields":
-        section_keys = schema_keys
-        section_fields = schema_fields
-        if required_fields:
-            required_fields = required_fields - metadata_keys
-    else:
-        section_keys = metadata_keys
-        section_fields = metadata_fields
-        if required_fields:
-            required_fields = required_fields - schema_keys
+    section_keys, section_fields, required_fields = _resolve_section(
+        schema, section
+    )
 
     invalid_keys = inputs.keys() - section_keys
     if bool(invalid_keys):
@@ -180,15 +214,7 @@ def validate_inputs(
 
         return errors
 
-    # AES salt is auto-generated on credential creation if not present
-    aes_salt = None
-    aes_salt_field = _get_aes_salt_field(schema)
-    if aes_salt_field:
-        # Reuse existing salt or generate new 64-char hex string (32 bytes)
-        if old_inputs and aes_salt_field in old_inputs:
-            aes_salt = old_inputs[aes_salt_field]
-        else:
-            aes_salt = secrets.token_hex(32)
+    aes_salt, aes_salt_field = _compute_aes_salt(schema, old_inputs)
 
     for data in section_fields:
         _validate_field(
@@ -198,11 +224,109 @@ def validate_inputs(
             errors,
             credential_type,
             schema,
+            skip_fields,
+        )
+
+    # AES salt/key bookkeeping is infrastructure housekeeping, not user
+    # input validation: the salt must be (re)populated and AES keys
+    # (re)derived for every matching field on every save, regardless of
+    # which validation branch above ran (or didn't run) for that field
+    # -- including fields with no user-supplied value and fields in
+    # skip_fields. It's deliberately a separate, unconditional pass so
+    # it can never be skipped by a `return` added to `_validate_field`.
+    _apply_aes_bookkeeping(
+        section_fields, inputs, errors, old_inputs, aes_salt, aes_salt_field
+    )
+
+    return errors
+
+
+def _resolve_section(
+    schema: dict, section: str
+) -> tuple[set[str], list[dict], set[str]]:
+    """Resolve the keys, fields and required fields for a section.
+
+    The section is either "fields" or "metadata".
+    """
+    schema_fields = schema.get("fields", [])
+    schema_keys = {field["id"] for field in schema_fields}
+
+    metadata_fields = schema.get("metadata", [])
+    metadata_keys = {field["id"] for field in metadata_fields}
+
+    required_fields = set(schema.get("required", []))
+
+    if section == "fields":
+        return schema_keys, schema_fields, required_fields - metadata_keys
+    return metadata_keys, metadata_fields, required_fields - schema_keys
+
+
+def _compute_aes_salt(
+    schema: dict, old_inputs: dict
+) -> tuple[Optional[str], Optional[str]]:
+    """Return the (salt value, salt field name) for a credential schema.
+
+    The salt is auto-generated on credential creation and reused on
+    update (read from old_inputs) once it exists. Returns (None, None)
+    when the schema has no aes_salt field.
+    """
+    aes_salt_field = _get_aes_salt_field(schema)
+    if not aes_salt_field:
+        return None, None
+
+    if old_inputs and aes_salt_field in old_inputs:
+        return old_inputs[aes_salt_field], aes_salt_field
+    return secrets.token_hex(32), aes_salt_field
+
+
+def _apply_aes_bookkeeping(
+    section_fields: list[dict],
+    inputs: dict,
+    errors: dict,
+    old_inputs: dict,
+    aes_salt: Optional[str],
+    aes_salt_field: Optional[str],
+) -> None:
+    """Run AES salt/key bookkeeping for every field in the schema."""
+    if not aes_salt_field:
+        return
+
+    for data in section_fields:
+        field = data["id"]
+        _apply_aes_fields(
+            data,
+            field,
+            inputs,
+            errors,
+            f"inputs.{field}",
             old_inputs,
             aes_salt,
         )
 
-    return errors
+
+def _validate_field_type_and_value(
+    field, user_input, errors, display_field, required
+):
+    """Validate field type and handle required/empty checks."""
+    if user_input is None:
+        return False
+    if not isinstance(user_input, (str, bool)):
+        msg = (
+            "Input fields must have a boolean or string "
+            f"value. The value provided in the '{field}' "
+            f"field is of type "
+            f"{type(user_input).__name__}."
+        )
+        errors[display_field] = [msg]
+        return True
+    if (
+        required
+        and isinstance(user_input, str)
+        and len(user_input.strip()) == 0
+    ):
+        errors[display_field] = ["Cannot be blank"]
+        return True
+    return False
 
 
 def _validate_field(
@@ -212,11 +336,26 @@ def _validate_field(
     errors,
     credential_type,
     schema,
-    old_inputs,
-    aes_salt,
+    skip_fields=None,
 ):
-    """Validate a single field against the schema."""
+    """Validate a single field's content against the schema.
+
+    This only validates/normalizes user-supplied content (required,
+    type, format, boolean, choices). AES salt/key bookkeeping is
+    handled separately and unconditionally in `validate_inputs`, so it
+    is unaffected by the early returns below.
+
+    Args:
+        skip_fields: Set of field names to skip validation for
+            (e.g., fields populated by external SMS)
+    """
+    if skip_fields is None:
+        skip_fields = set()
+
     field = data["id"]
+    if field in skip_fields:
+        return
+
     required = field in required_fields
     default = data.get("default")
     user_input = inputs.get(field)
@@ -227,18 +366,11 @@ def _validate_field(
             inputs[field] = default
         if required and not default:
             errors[display_field] = ["Cannot be blank"]
-            return
-    elif not isinstance(user_input, (str, bool)):
-        msg = (
-            "Input fields must have a boolean or string "
-            f"value. The value provided in the '{field}' "
-            f"field is of type "
-            f"{type(user_input).__name__}."
-        )
-        errors[display_field] = [msg]
         return
-    elif required and len(user_input.strip()) == 0:
-        errors[display_field] = ["Cannot be blank"]
+
+    if _validate_field_type_and_value(
+        field, user_input, errors, display_field, required
+    ):
         return
 
     _validate_field_format(
@@ -260,17 +392,6 @@ def _validate_field(
     choices = data.get("choices")
     if choices and user_input and user_input not in choices:
         errors[display_field] = [f"Must be one of the choices: {choices}"]
-        return
-
-    _apply_aes_fields(
-        data,
-        field,
-        inputs,
-        errors,
-        display_field,
-        old_inputs,
-        aes_salt,
-    )
 
 
 def _apply_aes_fields(
@@ -280,12 +401,19 @@ def _apply_aes_fields(
     if data.get("format") == "aes_salt" and aes_salt is not None:
         inputs[field] = aes_salt
 
-    if data.get("format") == "aes_key" and inputs.get(field):
+    value = inputs.get(field)
+    if data.get("format") == "aes_key" and value:
+        if not isinstance(value, str):
+            # Field already failed type validation (see
+            # _validate_field_type_and_value) and has a recorded
+            # error; don't attempt to derive a key from a non-string
+            # value, which would raise instead of returning errors.
+            return
         if aes_salt is None:
             errors[display_field] = [AES_SALT_ERROR]
         # If this is update preserve the old values
-        elif old_inputs.get(field) != inputs.get(field):
-            inputs[field] = _get_aes_key(inputs[field], aes_salt)
+        elif old_inputs.get(field) != value:
+            inputs[field] = _get_aes_key(value, aes_salt)
 
 
 def _validate_field_format(
