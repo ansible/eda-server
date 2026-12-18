@@ -626,6 +626,7 @@ EVENT_STREAM_OAUTH2_JWT_CLAIMS_INPUTS = {
             "label": AUTH_TYPE_LABEL,
             "type": "string",
             "default": "oauth2-jwt-claims",
+            "choices": ["oauth2-jwt-claims"],
             "hidden": True,
         },
         {

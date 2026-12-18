@@ -193,6 +193,32 @@ def test_create_oauth2_jwt_claims_credential_with_invalid_required_claims(
     assert response.json()["inputs.required_claims"] == [error]
 
 
+@pytest.mark.django_db
+def test_create_oauth2_jwt_claims_credential_rejects_other_auth_type(
+    admin_client: APIClient,
+    preseed_credential_types,
+):
+    credential_type = models.CredentialType.objects.get(
+        name=enums.EventStreamCredentialType.OAUTH2_JWT_CLAIMS
+    )
+    data_in = {
+        "name": "claims-with-jwt-auth-type",
+        "inputs": {
+            "auth_type": "oauth2-jwt",
+            "jwks_url": "https://my_as_server/.well-known/jwks.json",
+            "required_claims": '{"iss": "https://idp.example.com"}',
+            "http_header_key": "Authorization",
+        },
+        "credential_type_id": credential_type.id,
+        "organization_id": get_default_test_org().id,
+    }
+    response = admin_client.post(
+        f"{api_url_v1}/eda-credentials/", data=data_in
+    )
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+    assert "inputs.auth_type" in response.json()
+
+
 @pytest.mark.parametrize(
     ("value", "expected"),
     [
