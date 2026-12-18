@@ -613,6 +613,82 @@ class TestConsumerReceiveTokenValidation:
             mock_consumer.close.assert_not_called()
 
     @pytest.mark.asyncio
+    async def test_worker_message_rejects_mismatched_activation_id_alias(
+        self, mock_consumer
+    ):
+        """Test Worker message is rejected when activation_id disagrees
+        with activation_instance_id, even though activation_instance_id
+        itself matches the token's scope.
+
+        Regression test: handle_workers looks up the activation using
+        activation_id, not activation_instance_id, so the two must be
+        kept consistent or a scoped token could be used to act on a
+        different activation than the one it was issued for.
+        """
+        from unittest.mock import AsyncMock, patch
+
+        from channels.db import database_sync_to_async
+
+        token, _ = await database_sync_to_async(create_jwt_token)(
+            activation_instance_id=123
+        )
+        set_consumer_token(mock_consumer, token)
+
+        mock_consumer.close = AsyncMock()
+        mock_consumer._set_log_tracking_id = AsyncMock()
+
+        with patch.object(
+            mock_consumer, "handle_workers", new_callable=AsyncMock
+        ) as mock_handle_workers:
+            await mock_consumer.receive(
+                text_data='{"type": "Worker", '
+                '"activation_id": 456, '
+                '"activation_instance_id": 123}'
+            )
+
+            mock_handle_workers.assert_not_called()
+            mock_consumer.close.assert_called_once_with(code=4003)
+
+    @pytest.mark.asyncio
+    async def test_job_message_rejects_mismatched_ansible_rulebook_id_alias(
+        self, mock_consumer
+    ):
+        """Test Job message is rejected when ansible_rulebook_id disagrees
+        with activation_instance_id, even though activation_instance_id
+        itself matches the token's scope.
+
+        Regression test: handle_jobs links the new JobInstance using
+        ansible_rulebook_id, not activation_instance_id, so the two must
+        be kept consistent or a scoped token could be used to attribute a
+        job to a different activation than the one it was issued for.
+        """
+        from unittest.mock import AsyncMock, patch
+
+        from channels.db import database_sync_to_async
+
+        token, _ = await database_sync_to_async(create_jwt_token)(
+            activation_instance_id=123
+        )
+        set_consumer_token(mock_consumer, token)
+
+        mock_consumer.close = AsyncMock()
+        mock_consumer._set_log_tracking_id = AsyncMock()
+
+        with patch.object(
+            mock_consumer, "handle_jobs", new_callable=AsyncMock
+        ) as mock_handle_jobs:
+            await mock_consumer.receive(
+                text_data='{"type": "Job", "activation_instance_id": 123, '
+                '"ansible_rulebook_id": 456, '
+                '"job_id": "test-job-123", "name": "Test Job", '
+                '"action": "run_playbook", "ruleset": "test_ruleset", '
+                '"hosts": "localhost", "rule": "test_rule"}'
+            )
+
+            mock_handle_jobs.assert_not_called()
+            mock_consumer.close.assert_called_once_with(code=4003)
+
+    @pytest.mark.asyncio
     async def test_malformed_auth_header_closes_connection(
         self, mock_consumer
     ):

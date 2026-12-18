@@ -237,6 +237,13 @@ class AnsibleRulebookConsumer(AsyncWebsocketConsumer):
         match. Legacy tokens (without ``activation_instance_id``) skip
         validation.
 
+        ``activation_id`` and ``ansible_rulebook_id`` are legacy aliases
+        for ``activation_instance_id`` that the handlers (``handle_workers``,
+        ``handle_heartbeat``, ``handle_actions``, ``handle_jobs``) actually
+        key their database lookups on, so when present they must agree
+        with ``activation_instance_id`` - otherwise a scoped token could
+        pass validation while a handler acts on a different activation.
+
         Args:
             data: The message data containing activation_instance_id
 
@@ -245,7 +252,6 @@ class AnsibleRulebookConsumer(AsyncWebsocketConsumer):
         """
         token_dict = self._get_token_payload()
         token_activation_id = token_dict.get("activation_instance_id")
-
         if token_activation_id is None:
             return
 
@@ -255,6 +261,16 @@ class AnsibleRulebookConsumer(AsyncWebsocketConsumer):
                 "Message missing activation_instance_id "
                 "required by scoped token"
             )
+
+        for alias in ("activation_id", "ansible_rulebook_id"):
+            alias_value = data.get(alias)
+            if alias_value is not None and str(alias_value) != str(
+                activation_instance_id
+            ):
+                raise InvalidTokenError(
+                    f"Message {alias} does not match activation_instance_id"
+                )
+
         await self._validate_token_scope(activation_instance_id)
 
     async def _dispatch_message(
