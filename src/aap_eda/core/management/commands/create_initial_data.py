@@ -59,6 +59,10 @@ LABEL_POSTGRES_SSL_CERTIFICATE = "Postgres SSL Certificate"
 LABEL_POSTGRES_SSL_ROOT_CERTIFICATE = "Postgres SSL Root Certificate"
 LABEL_POSTGRES_SSL_KEY = "Postgres SSL Key"
 LABEL_POSTGRES_SSL_PASSWORD = "Postgres SSL Password"
+HTTP_HEADER_TOKEN_HELP_TEXT = (
+    "The HTTP header for passing in the token usually this is "
+    "Authorization."
+)
 # FIXME(cutwater): Role descriptions were taken from the RBAC design document
 #  and must be updated.
 ORG_ROLES = [
@@ -561,10 +565,7 @@ EVENT_STREAM_OAUTH2_INPUTS = {
             "type": "string",
             "default": "Authorization",
             "hidden": True,
-            "help_text": (
-                "The HTTP header for passing in the token usually this is "
-                "Authorization."
-            ),
+            "help_text": HTTP_HEADER_TOKEN_HELP_TEXT,
         },
     ],
     "required": [
@@ -610,10 +611,7 @@ EVENT_STREAM_OAUTH2_JWT_INPUTS = {
             "type": "string",
             "default": "Authorization",
             "hidden": True,
-            "help_text": (
-                "The HTTP header for passing in the token usually this is "
-                "Authorization."
-            ),
+            "help_text": HTTP_HEADER_TOKEN_HELP_TEXT,
         },
     ],
     "required": ["auth_type", "jwks_url", "http_header_key"],
@@ -670,10 +668,7 @@ EVENT_STREAM_OAUTH2_JWT_CLAIMS_INPUTS = {
             "type": "string",
             "default": "Authorization",
             "hidden": True,
-            "help_text": (
-                "The HTTP header for passing in the token usually this is "
-                "Authorization."
-            ),
+            "help_text": HTTP_HEADER_TOKEN_HELP_TEXT,
         },
     ],
     "required": [
