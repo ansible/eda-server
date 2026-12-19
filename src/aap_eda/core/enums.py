@@ -202,6 +202,7 @@ class EventStreamAuthType(DjangoStrEnum):
     BASIC = "basic"
     OAUTH2 = "oauth2"
     OAUTH2JWT = "oauth2-jwt"
+    OAUTH2JWTCLAIMS = "oauth2-jwt-claims"
     ECDSA = "ecdsa"
     MTLS = "mtls"
 
@@ -219,6 +220,7 @@ class EventStreamCredentialType(DjangoStrEnum):
     TOKEN = "Token Event Stream"
     OAUTH2 = "OAuth2 Event Stream"
     OAUTH2_JWT = "OAuth2 JWT Event Stream"
+    OAUTH2_JWT_CLAIMS = "OAuth2 JWT with Claims Event Stream"
     ECDSA = "ECDSA Event Stream"
     MTLS = "mTLS Event Stream"
 

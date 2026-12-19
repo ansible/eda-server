@@ -67,6 +67,7 @@ VALID_FIELD_FORMATS = {
     "ssh_private_key",
     "url",
     "vault_id",
+    "yaml_dict",
 }
 OWASP_ITERATION_RECOMMENDATION = 600000
 MINIMUM_AES_SECRET_LEN = 12
@@ -328,6 +329,19 @@ def _validate_field_format(
         subject_errors = _validate_certificate_subject_format(user_input)
         if bool(subject_errors):
             errors["inputs.subject"] = subject_errors
+
+    # An empty required_claims mapping is a valid yaml_dict but would
+    # leave nothing to enforce, so it is rejected at runtime.
+    if (
+        credential_type.name
+        == enums.EventStreamCredentialType.OAUTH2_JWT_CLAIMS
+        and field == "required_claims"
+        and user_input
+        and display_field not in errors
+    ):
+        claims_errors = _validate_required_claims_not_empty(user_input)
+        if bool(claims_errors):
+            errors[display_field] = claims_errors
 
 
 def _check_format_errors(
@@ -630,7 +644,37 @@ def _validate_format(
     elif data_type == "aes_key":
         return _validate_aes_key(schema, data)
 
+    elif data_type == "yaml_dict":
+        return _validate_yaml_dict(data)
+
     return errors
+
+
+def _validate_yaml_dict(data: str) -> list[str]:
+    """Validate that the input is a JSON or YAML mapping.
+
+    Mirrors the rules applied to activation ``extra_var`` input.
+    """
+    try:
+        parsed = yaml.safe_load(data)
+    except yaml.YAMLError:
+        return ["Must be in JSON or YAML format"]
+
+    if not isinstance(parsed, dict):
+        return ["Must be in object format"]
+
+    return []
+
+
+def _validate_required_claims_not_empty(data: str) -> list[str]:
+    """Reject a required_claims mapping with no claims in it.
+
+    Assumes ``data`` already passed ``_validate_yaml_dict``.
+    """
+    if not yaml.safe_load(data):
+        return ["At least one required claim must be specified"]
+
+    return []
 
 
 def _validate_vault_id(data: str) -> list[str]:
